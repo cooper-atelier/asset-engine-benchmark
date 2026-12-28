@@ -119,7 +119,7 @@ Reading:
   up as a latency change.
 - **trigram scores 20/20 zero rows** — every committed term is 2 chars
   and trigram cannot match under 3. That is the alternative fix's
-  weakness, measured (engine repo: `docs/decisions/0003-cjk-retrieval.md`).
+  weakness, measured.
 - **fts61 is fast and low-recall** — whole-run tokens match only
   sentence-initial/title positions; the zero-row and recall columns are
   where it loses, not the milliseconds.
