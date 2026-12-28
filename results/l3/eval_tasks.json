@@ -1,0 +1,46 @@
+{
+  "slot_total": 115,
+  "slot_hit@10": 0.9826,
+  "slot_precision@10": 0.6487,
+  "slot_zero_rows": 0,
+  "slot_zero_rate": 0.0,
+  "missing_subject_zero_rows": 1,
+  "rights_coverage_pct": 100.0,
+  "rights_assets": 627,
+  "publishable_filter_rows": 100,
+  "publishable_filter_violations": 0,
+  "non_publishable_assets": 16,
+  "nc_excluded_by_publishable": 1,
+  "credits_lines": 7,
+  "checkout_ok": 1,
+  "checkout_credits_ok": 1,
+  "sheet_ok": 1,
+  "sheet_bytes": 212518,
+  "works_count": 3,
+  "works_parts": [
+    8,
+    8,
+    8
+  ],
+  "kinds": {
+    "photo": 537,
+    "audio": 30,
+    "font": 20,
+    "3d": 8,
+    "vector": 17,
+    "video": 1,
+    "animation": 14
+  },
+  "kinds_present": 1,
+  "facets_counts": {
+    "era": 15,
+    "medium": 40,
+    "license": 22,
+    "tag": 40
+  },
+  "facets_ok": 1,
+  "orient_portrait_rows": 20,
+  "orient_portrait_ok": 1,
+  "db": "/tmp/ae_l3.db",
+  "generated_at": "2026-12-28T16:47:35+0800"
+}

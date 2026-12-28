@@ -1,0 +1,61 @@
+# asset-engine-benchmark — build · assemble · evaluate · verify
+PY ?= python3
+AE ?= ae
+ENGINE ?= /tmp/asset-engine
+DS ?= datasets/miracl-zh-mini
+QF ?= queries_kw
+
+.PHONY: help l0 l1-patch l1-miss l2-queries l2-bench l3-fetch l3-slots l3-apply \
+        eval-l1 eval-l3 baseline verify repair manifest smoke
+
+help:
+	@grep -E '^[a-z0-9-]+:.*?##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/'
+
+l0:            ## L0 synthetic fixtures (+ expectations.json)
+	$(PY) tools/make_l0.py --out L0_formats --engine $(ENGINE)
+
+l1-patch:      ## L1 query variants, dev/holdout, expect_hit/miss, docid_map, dataset.json
+	$(PY) tools/l1_patch.py --datasets datasets
+
+l1-miss:       ## rewrite only the two negative controls (expect_miss.tsv / expect_miss_nl.tsv)
+	$(PY) tools/l1_patch.py --datasets datasets --only-expect-miss
+
+l2-queries:    ## L2 hot-term table (with true hit counts)
+	$(PY) tools/make_l2.py queries
+
+l2-bench:      ## L2 tiered latency bench (needs $(AE))
+	$(PY) tools/make_l2.py bench --tier 118605 --queries-limit 6 --ae $(AE)
+
+l3-fetch:      ## L3 fetch + derive + assemble (network; stages are independent)
+	$(PY) tools/l3_fetch.py met cma commons openverse coco fsd50k objaverse fonts synth_rights derive assemble
+
+l3-slots:      ## L3 slot needs + auto qrels
+	$(PY) tools/make_slots_l3.py
+
+l3-apply:      ## L3 -> asset-engine DB (needs $(AE))
+	$(PY) tools/apply_l3.py --db /tmp/ae_l3.db --ae $(AE)
+
+eval-l1:       ## L1 metrics for $(DS)/$(QF).tsv (dev split)
+	$(PY) tools/eval_ae.py --dataset $(DS) --queries $(DS)/$(QF).tsv \
+	  --qrels $(DS)/qrels_dev.tsv --split dev --miss-file $(DS)/expect_miss.tsv \
+	  --ae $(AE) --out results/l1/$(notdir $(DS))_dev_$(QF).json
+
+eval-l3:       ## L3 task/metric metrics (needs a DB from l3-apply)
+	$(PY) tools/eval_tasks.py --db /tmp/ae_l3.db --ae $(AE) --out results/l3/eval_tasks.json
+
+baseline:      ## reference baseline (SQLite FTS5 bigram BM25) on beir-scifact
+	$(PY) tools/eval_retrieval.py --corpus datasets/beir-scifact/corpus.tsv \
+	  --queries datasets/beir-scifact/queries.tsv --qrels datasets/beir-scifact/qrels.tsv \
+	  --db /tmp/scifact.fts.db --run /tmp/scifact.run --out /tmp/scifact.json
+
+verify:        ## self-check (manifest sha256, L0 parity, L3 licence/split, dups)
+	$(PY) tools/verify.py
+
+repair:        ## fix relocation damage (absolute symlink, degraded hardlinks)
+	$(PY) tools/verify.py --repair
+
+manifest:      ## regenerate manifest.json
+	$(PY) tools/make_manifest.py --root . --out manifest.json
+
+smoke:         ## offline tests (no network, no engine)
+	$(PY) -m pytest tests/ -q

@@ -1,0 +1,274 @@
+# asset-engine-benchmark
+
+A **rebuild-from-source, multi-layer benchmark for local asset libraries** — built for
+[asset-engine](https://github.com/cooper-atelier/asset-engine), usable for any engine that can
+answer "search this corpus" and "take this asset out with its rights trail".
+
+**No data is committed.** This repository ships the **scripts that fetch the corpus** (Hugging Face
+mirror + open museum/archive APIs), the **scripts that assemble it** into an engine-ready tree and
+database, the **metric definitions and harnesses**, the **reference baseline**, and the **recorded
+scores**. Everything else is rebuilt on demand and verified by sha256.
+
+- 中文说明：[`README.zh-CN.md`](README.zh-CN.md)
+- Data licenses & the public/local split: [`DATA_LICENSES.md`](DATA_LICENSES.md)
+- Corpus-level documentation (zh): [`docs/`](docs/) — corpus README, v2 design draft, public subset
+
+---
+
+## Why a benchmark, and why this shape
+
+A local asset engine has to be good at **two different jobs**, and most "search benchmarks" only
+measure one of them:
+
+1. **Text retrieval** — does the right document come back, ranked, for a Chinese/Japanese/English
+   query, and does the engine say something *true* when it returns nothing?
+2. **Asset work** — can an agent find *usable material* (image / vector / audio / font / 3D), see it
+   (contact sheet), check rights, and take it out with a credits trail — without over-matching or
+   silently losing provenance?
+
+So the benchmark has layers, and every layer has a **negative control** (queries that must return
+zero rows, assets that must *not* be folded as near-duplicates, licences that must be excluded by
+`--publishable`).
+
+| Layer | What it is | Size (rebuilt) | What it measures |
+|---|---|---|---|
+| **L0** | Synthetic fixture for every `kind`/`subtype` in the engine's format registry + malformed/edge files (truncated, zero-byte, wrong extension, deep paths, hardlink / copy / symlink duplicates) | 105 files, 1.5 MB | extractor coverage, malformed-input safety, sha256/inode/symlink handling (`expectations.json` holds the expected `kind/subtype/dims/duration_ms/expect_error`) |
+| **L1** | Text retrieval: 7 datasets (zh/ja/en) with `corpus.tsv` + `queries*.tsv` + graded `qrels`, a deterministic **dev/holdout** split, keyword/BEIR/natural-language query variants, a docid map, and two negative controls | 419 MB | nDCG@10, Recall@10/@100, MRR@10, **zero-row rate**, **zero-row wrong-claim rate** (a 0-row answer that blames the corpus), p50/p95 latency |
+| **L2** | Scale/latency: T2Retrieval (118,605 docs / 103.6 M chars) with 18 hot terms and their true hit counts | 265 MB tsv | scan time, DB size, per-term latency; the CJK cliff |
+| **L3** | Multimodal asset layer: 627 assets (photo / audio / font / vector / animation / 3D / video) from Met, Cleveland Museum, Wikimedia Commons, COCO, FSD50K, Objaverse, Google Fonts, Openverse + synthetic rights samples; with rights, tags, works, relations, near-duplicate ground truth, hard negatives, 115 slot needs and 16 tasks | 154 MB | slot hit/precision, rights coverage, `--publishable` correctness, checkout + credits, contact sheet, works, facets, orientation filter, kind coverage |
+| **L4** | Contract/invariant inputs (reuses the engine's own test suite + L0 fuzz inputs) | — | schema/invariant regressions |
+
+---
+
+## Quickstart
+
+### Requirements
+
+- Python ≥ 3.10 (`pillow` + `numpy` for the L0 fixtures, `pyarrow` for the BEIR parquet → TSV step; `sqlite3` is stdlib)
+- `ffmpeg` on PATH (L0 audio/video fixtures)
+- an `ae` binary for the engine-side evaluations (`--ae /path/to/asset-engine/.venv/bin/ae`, or `AE_BIN=…`)
+
+### 1 · Build the corpus (network)
+
+```sh
+# L1 text datasets (HF mirror; the fetcher bypasses the system proxy and verifies LFS sha256)
+python tools/hf_mirror_fetch.py --repo C-MTEB/T2Retrieval \
+    --path data/corpus-00000-of-00001-8afe7b7a7eca49e3.parquet --out datasets/cmteb-t2retrieval
+python tools/parquet_to_tsv.py            # parquet / BEIR qrels -> corpus/queries/qrels TSV
+python tools/build_miracl_mini.py --lang zh --shards-glob '_tmp_miracl_zh/docs-*.jsonl.gz' \
+    --out datasets/miracl --distractors 50000 --seed 20261227
+python tools/miracl_mini_to_tsv.py
+python tools/l1_patch.py --datasets datasets      # query variants, dev/holdout, expect_hit/miss, docid_map, dataset.json
+
+# L0 synthetic fixtures
+python tools/make_l0.py --out L0_formats --engine /path/to/asset-engine
+
+# L2 scale profile
+python tools/make_l2.py queries
+python tools/make_l2.py bench --tier 118605 --queries-limit 6 --ae "$AE_BIN"
+
+# L3 multimodal assets (stages are independent; `assemble` rebuilds metadata from _raw without re-downloading)
+python tools/l3_fetch.py met cma commons openverse coco fsd50k objaverse fonts synth_rights derive assemble
+python tools/make_slots_l3.py                    # 115 slot needs + auto qrels
+```
+
+### 2 · Assemble into an engine
+
+```sh
+# L1: eval_ae.py materialises the doc tree itself (53,786 docs ≈ 5 s) and scans it
+# L3: one command builds the whole asset DB
+python tools/apply_l3.py --db /tmp/ae_l3.db --ae "$AE_BIN"
+#   scan -> adopt-manifest (kind/category/rights/tags/title) -> meta era/medium -> works -> relations
+```
+
+### 3 · Evaluate
+
+```sh
+# L1 retrieval + the two zero-row metrics + latency (writes metrics json and a TREC run)
+python tools/eval_ae.py --dataset datasets/miracl-zh-mini \
+  --queries datasets/miracl-zh-mini/queries_kw.tsv \
+  --qrels   datasets/miracl-zh-mini/qrels_dev.tsv --split dev \
+  --miss-file datasets/miracl-zh-mini/expect_miss.tsv \
+  --ae "$AE_BIN" --out results/l1/miracl-zh-mini_dev_queries_kw.json
+
+# score a query-model variant on the same qrels (repeatable; note the `=` so argparse keeps it)
+python tools/eval_ae.py … --search-arg=--any --search-arg=--expand
+
+# L3 task/metric level
+python tools/eval_tasks.py --db /tmp/ae_l3.db --ae "$AE_BIN" --out results/l3/eval_tasks.json
+
+# reference baseline (SQLite FTS5 bigram BM25, no engine involved)
+python tools/eval_retrieval.py --corpus datasets/beir-scifact/corpus.tsv \
+  --queries datasets/beir-scifact/queries.tsv --qrels datasets/beir-scifact/qrels.tsv \
+  --db /tmp/scifact.fts.db --run /tmp/scifact.run --out /tmp/scifact.json
+```
+
+### 4 · Verify (and repair relocation damage)
+
+```sh
+python tools/make_manifest.py --root . --out manifest.json   # sha256 of every file
+python tools/verify.py                                       # manifest + L0 parity + L3 license/split + dups
+python tools/verify.py --repair                              # after copying the corpus elsewhere
+```
+
+`verify.py --repair` exists because **copying a built corpus breaks two fixtures**: an absolute
+symlink in L0, and the L3 hardlinks (they come back as independent copies with identical bytes).
+The repair rewrites the symlink as relative and re-links the hardlinks from `_raw/_derive_extra.json`.
+
+---
+
+## Scoring an engine (the contract)
+
+Any engine can be scored; the harnesses only assume:
+
+1. **L1** — given `corpus.tsv` (docid/title/text), `queries*.tsv`, `qrels*.tsv`, produce a ranked
+   list of docids per query. The harness materialises one `.md` per doc (`# title` + body) and maps
+   results back through **all locations of an asset** (sha256 dedupe hides docids behind
+   non-primary locations) with `urllib.parse.unquote(basename)`.
+2. **L3** — a database with the assets, rights, tags, works and relations that `apply_l3.py`
+   produces; `eval_tasks.py` then asks the CLI the same questions an agent would.
+
+Every result JSON records its provenance so scores stay comparable across **engine updates and
+corpus updates**:
+
+```json
+{ "engine_rev": "b56ce7f-dirty", "search_args": [], "generated_at": "…",
+  "inputs_sha256": {"corpus.tsv": "…", "queries_kw.tsv": "…", "qrels_dev.tsv": "…", "dataset.json": "…"} }
+```
+
+`engine_rev` = `--engine-rev` > `$AE_REV` > git HEAD of the `ae` checkout, suffixed `-dirty` when
+the working tree has changes (an uncommitted engine must not look like a release).
+`eval_tasks.py` records `engine_rev` + `corpus_rev` (sha256 prefix of `L3_media/metadata/assets.jsonl`).
+
+To publish a score: drop the JSON under `results/<layer>/` and add a row to the tables below.
+**Tune on `dev` only** (`qids_dev.txt` = `sha1(qid)[:8] % 10 < 3`); report on `holdout`.
+
+---
+
+## Recorded results
+
+### L1 · reference baseline (SQLite FTS5 bigram BM25 — no engine)
+
+| dataset | queries | nDCG@10 | Recall@10 | MRR@10 | latency/query |
+|---|---:|---:|---:|---:|---:|
+| cmteb-t2retrieval (zh) | 22,812 | 0.6245 | 0.6121 | 0.7791 | 25.9 ms |
+| cmteb-duretrieval (zh) | 2,000 | 0.5708 | 0.5830 | 0.7166 | 13.5 ms |
+| cmteb-mmarco (zh) | 6,980 | 0.4807 | 0.6067 | 0.4462 | 10.8 ms |
+| miracl-zh-mini (zh) | 393 | 0.4069 | 0.6132 | 0.3740 | 3.9 ms |
+| miracl-ja-mini (ja) | 860 | 0.5673 | 0.7828 | 0.5427 | 23.8 ms |
+| beir-scifact (en) | 300 | 0.6694 | 0.7989 | 0.6352 | 7.8 ms |
+| beir-nfcorpus (en) | 323 | 0.3091 | 0.1494 | 0.5140 | 1.9 ms |
+
+### L1 · asset-engine, dev subsets (40/30/40 queries)
+
+| dataset / query file | engine | nDCG@10 | Recall@10 | MRR@10 | zero-row | wrong "corpus lacks" | p95 | strict miss 0-row |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| beir-scifact / `queries_kw` | R22 `b56ce7f` | 0.6988 | 0.7958 | 0.6824 | 7.5% | 7.5% | 0.085 s | — |
+| beir-scifact / `queries_kw` | R23 working tree | 0.6988 | 0.7958 | 0.6824 | 7.5% | **2.5%** | 0.112 s | **20/20** |
+| miracl-zh-mini / `queries_kw` | R22 `b56ce7f` | 0.2752 | 0.4861 | 0.2403 | 10.0% | 10.0% | 0.521 s | — |
+| miracl-zh-mini / `queries_kw` | R23 working tree | **0.3936** | **0.5667** | **0.4164** | **3.3%** | **0%** | **0.200 s** | **20/20** |
+| beir-nfcorpus / `queries_beir` (long NL) | R22 / R23 | 0.2110 | 0.1101 | 0.3542 | **45.0%** | 45% → 15% | 0.077 → 0.092 s | 20/20 |
+
+Reading: the R22 rows are the **pre-fix** baseline (engine without the body-bigram index); the R23
+rows are the **post-fix** working tree. Chinese retrieval went from 0.2752 → 0.3936 nDCG@10 and the
+0-row wrong-claim ("the corpus lacks this subject, fetch externally") from 10% → 0%. The nfcorpus
+long-query 45% zero-row rate is **AND semantics** — `--any` exists for it, but see "known limits".
+
+### L2 · scale/latency (T2Retrieval, 118,605 docs / 103.6 M chars, `--limit 3`)
+
+| engine | scan | DB | 数学 | 几何 | 椭圆 | 日本 | 经济 | 中国 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| R22 (no body index) | 90.1 s | 648 MB | 4.2 s | 2.2 s | 2.3 s | 12.1 s | 33.9 s | >300 s (timeout) |
+
+The CJK cliff reproduced here; on the v5 engine the same shape runs in 0.2–0.7 s on a 145 M-char
+production library (independent cross-check, 2026-12-28).
+
+### L3 · asset layer (R22)
+
+| metric | value |
+|---|---:|
+| assets / rights coverage | 627 / **100%** |
+| slots (reviewed) | 115 (20) |
+| slot_hit@10 / slot_precision@10 | 0.9826 / **0.6487** |
+| slot 0-row rate | 0.0% |
+| `--publishable` violations | 0 (16 non-publishable assets excluded) |
+| checkout + CREDITS | 3 assets, 7 credit lines (license + sha256) |
+| contact sheet | 222 KB |
+| works | 3 × 8 parts |
+| facets | era 15 · medium 40 · license 22 · tag 40 |
+| orient=portrait | 20/20 |
+| kinds | photo 537 · audio 30 · font 20 · vector 17 · animation 14 · 3d 8 · video 1 |
+
+`slot_hit` is high because the needs are generated from the same metadata fields (an upper bound for
+the metadata→retrieval path); **`slot_precision` 0.65 is the usable signal**.
+
+---
+
+> **CI**: `docs/github-actions-ci.yml` is a ready GitHub Actions workflow (compile every tool +
+> offline smoke tests). It lives outside `.github/workflows/` because the token that created this
+> repo had no `workflow` scope; move it into `.github/workflows/ci.yml` (or run `gh auth refresh -s workflow`
+> and re-add it) to enable it.
+
+## Repository layout
+
+```
+tools/                      build · assemble · evaluate · verify (flat, so the scripts' ROOT assumptions hold)
+  hf_mirror_fetch.py        HF mirror download (proxy bypass, LFS sha256, resume)
+  parquet_to_tsv.py         parquet / BEIR qrels -> corpus/queries/qrels TSV
+  build_miracl_mini.py      MIRACL mini corpus (judged docs + 50k sampled distractors, seeded)
+  miracl_mini_to_tsv.py     mini jsonl -> TSV
+  l1_patch.py               query variants, dev/holdout, expect_hit, expect_miss(+_nl), docid_map, dataset.json
+  make_l0.py                L0 synthetic fixtures + expectations.json
+  make_l2.py                L2 query table / tiered latency bench
+  l3_fetch.py               L3 fetch + derive + assemble (met|cma|commons|openverse|coco|fsd50k|objaverse|fonts|synth_rights|derive|assemble)
+  make_slots_l3.py          L3 slot needs + auto qrels
+  materialize_docs.py       TSV -> one .md per doc
+  apply_l3.py               L3 -> asset-engine DB (scan + adopt-manifest + era/medium + works + relations)
+  eval_retrieval.py         reference baseline (SQLite FTS5 bigram BM25) + nDCG/Recall/MRR
+  eval_ae.py                L1 harness for asset-engine (+ zero-row metrics, provenance, --search-arg)
+  eval_tasks.py             L3 task/metric harness
+  make_manifest.py          manifest.json (sha256 of every file)
+  verify.py                 self-check (+ --repair for relocation damage)
+results/                    recorded metrics (baseline, l1, l2, l3) — no corpus data
+docs/                       corpus README, v2 design draft, public-subset table (zh)
+tests/                      offline smoke tests (no network, no engine required)
+```
+
+---
+
+## Updating the corpus (and keeping scores comparable)
+
+1. re-run the fetch/derive stages you need (`l3_fetch.py <stage>`, `hf_mirror_fetch.py`, …);
+2. `python tools/l1_patch.py --datasets datasets` (or `--only-expect-miss` for the negative controls);
+3. `python tools/make_slots_l3.py` if L3 metadata changed;
+4. `python tools/make_manifest.py --root . --out manifest.json` then `python tools/verify.py`;
+5. re-run the harnesses — every result JSON carries `inputs_sha256` / `corpus_rev`, so a score is
+   always attributable to an exact corpus state.
+
+---
+
+## Known limits
+
+- **No AIC** (`api.artic.edu` TLS fails direct and via proxy, 2026-12-28) — L3 uses Met + CMA + Commons instead.
+- **Audio/video variety is thin**: 30 FSD50K wavs + 1 webm; Commons ogg/flac/midi/mp4 could not be
+  fetched (`cirrussearch-too-busy-error`). Duration coverage for those containers needs extra fetching.
+- **Commons search throttles** intermittently; **HF mirror 429s** on bursts (the fetcher retries).
+- **COCO images are not licence-verified per image** (Flickr CC-BY mix) — treat as attribution-class
+  and re-check before redistribution.
+- **MIRACL mini distractors are randomly sampled**, so absolute scores are inflated; use it for
+  relative comparisons only.
+- **C-MTEB datasets have no licence on HF** → local only.
+- **`expect_miss.tsv` is model-independent by construction** (scripts/bigrams absent from the
+  corpora). `expect_miss_nl.tsv` is calibrated for AND/whole-term models only: under a CJK
+  bigram-OR model those queries legitimately return rows (measured 20/20 on the v5 engine) — that is
+  a *model* signal, not a corpus defect.
+- **L3 `category` vocabulary is the corpus's own** (`photos`/`audio`/`fonts`/`vector`/`animation`/`3d`/`video`),
+  not the engine's native `svg`/`images`/`animations`/`videos` — `--category svg` errors out.
+- **L3 refs are sha256 or path**, not the metadata `asset` names.
+- **`.aeignore` must stay in `L3_media/`** or metadata/annotations get scanned as assets.
+
+## License
+
+- **Scripts in this repository**: to be decided by the maintainer (MIT suggested) — see `LICENSE` if present.
+- **Corpus data**: per source, see [`DATA_LICENSES.md`](DATA_LICENSES.md). qrels / slots / tasks are
+  for **evaluation only** — never train on them; report final numbers on `holdout`.

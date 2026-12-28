@@ -1,0 +1,22 @@
+# --- rebuilt corpus artefacts: never commit data ---
+datasets/
+L0_formats/
+L1_eval/
+L2_scale/
+L3_media/
+baseline/
+manifest.json
+fetch-out/
+_raw/
+
+# --- engine / scratch ---
+*.db
+*.db-wal
+*.db-shm
+*.run
+*.run.gz
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+.DS_Store

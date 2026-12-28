@@ -1,0 +1,52 @@
+{
+  "tier": 118605,
+  "docs": 118605,
+  "chars": 264090397,
+  "materialize_s": 13.2,
+  "scan_s": 90.1,
+  "db_bytes": 648306688,
+  "queries": [
+    {
+      "qid": "hot-00",
+      "query": "数学",
+      "hit_docs_full": 1465,
+      "rows": 3,
+      "search_limit3_s": 4.24
+    },
+    {
+      "qid": "hot-01",
+      "query": "几何",
+      "hit_docs_full": 490,
+      "rows": 3,
+      "search_limit3_s": 2.23
+    },
+    {
+      "qid": "hot-02",
+      "query": "椭圆",
+      "hit_docs_full": 488,
+      "rows": 3,
+      "search_limit3_s": 2.3
+    },
+    {
+      "qid": "hot-03",
+      "query": "中国",
+      "hit_docs_full": 14493,
+      "rows": -1,
+      "search_limit3_s": -1
+    },
+    {
+      "qid": "hot-04",
+      "query": "日本",
+      "hit_docs_full": 2351,
+      "rows": 3,
+      "search_limit3_s": 12.08
+    },
+    {
+      "qid": "hot-05",
+      "query": "经济",
+      "hit_docs_full": 7483,
+      "rows": 3,
+      "search_limit3_s": 33.87
+    }
+  ]
+}
