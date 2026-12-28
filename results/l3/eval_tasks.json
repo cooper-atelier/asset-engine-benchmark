@@ -1,7 +1,7 @@
 {
   "slot_total": 115,
-  "slot_hit@10": 0.9826,
-  "slot_precision@10": 0.6487,
+  "slot_hit@10": 0.9913,
+  "slot_precision@10": 0.6522,
   "slot_zero_rows": 0,
   "slot_zero_rate": 0.0,
   "missing_subject_zero_rows": 1,
@@ -41,6 +41,8 @@
   "facets_ok": 1,
   "orient_portrait_rows": 20,
   "orient_portrait_ok": 1,
-  "db": "/tmp/ae_l3.db",
-  "generated_at": "2026-12-28T16:47:35+0800"
+  "db": "/tmp/ae_l3_new.db",
+  "generated_at": "2026-12-28T20:32:26+0800",
+  "engine_rev": "8e32d68",
+  "corpus_rev": "6e89e7c9056fc39f"
 }

@@ -47,6 +47,44 @@ def engine_root(cli: str | None = None) -> Path:
                 or HERE.parent.parent / "asset-engine")
 
 
+def machine_info() -> str:
+    """arch + CPU brand — a p95 is only comparable against a labeled
+    machine (the R24 review: 481 vs 562 ms across two M4 Pros)."""
+    import platform
+    brand = ""
+    try:
+        r = subprocess.run(
+            ["sysctl", "-n", "machdep.cpu.brand_string"],
+            capture_output=True, text=True, timeout=5)
+        if r.returncode == 0:
+            brand = r.stdout.strip()
+    except Exception:
+        pass
+    if not brand:
+        try:
+            brand = platform.processor() or ""
+        except Exception:
+            pass
+    return f"{platform.machine()} {brand}".strip()
+
+
+def engine_rev() -> str | None:
+    """The engine checkout's git HEAD, -dirty when uncommitted."""
+    repo = engine_root()
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(repo), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=10)
+        if head.returncode != 0:
+            return None
+        dirty = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain"],
+            capture_output=True, text=True, timeout=20).stdout.strip()
+        return head.stdout.strip() + ("-dirty" if dirty else "")
+    except Exception:
+        return None
+
+
 def read_corpus(path: Path) -> list[tuple[str, str, str]]:
     docs = []
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -134,7 +172,11 @@ def run_terms(label: str, mode: str, terms: list[str], limit: int,
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--corpus", default=str(HERE / "corpus.tsv"))
-    ap.add_argument("--terms", default=str(HERE / "terms.txt"))
+    ap.add_argument("--terms", default=None,
+                    help="term file (default bench/terms.txt; with "
+                        "--ground-truth and no --terms, the truth table's "
+                        "own query column is used — the default terms only "
+                        "overlap it at 2 of 18)")
     ap.add_argument("--mode", default="engine",
                     choices=["engine", "like", "fts61", "trigram", "grep",
                              "all"])
@@ -148,14 +190,22 @@ def main() -> int:
     ap.add_argument("--rebuild", action="store_true")
     ap.add_argument("--ground-truth", default=None,
                     help="TSV (qid, query, hit_docs, ...) — per-term "
-                    "full-set hit-count comparison against the engine "
-                    "(corpus v2 L2_scale/queries_hot.tsv shape)")
+                        "full-set hit-count comparison against the engine "
+                        "(corpus v2 L2_scale/queries_hot.tsv shape). With "
+                        "no --terms, the terms ARE the truth table's query "
+                        "column (bench/terms_l2.txt is that set)")
     args = ap.parse_args()
 
     work = Path(args.work)
     work.mkdir(parents=True, exist_ok=True)
     docs = read_corpus(Path(args.corpus))
-    terms = read_terms(Path(args.terms))
+    if args.ground_truth and not args.terms:
+        terms = [l.split("\t")[1] for l in
+                 Path(args.ground_truth).read_text(
+                     encoding="utf-8").splitlines()[1:]
+                 if len(l.split("\t")) >= 2 and l.split("\t")[1].strip()]
+    else:
+        terms = read_terms(Path(args.terms or (HERE / "terms.txt")))
     docs_dir = materialize(docs, work)
     print(f"corpus: {len(docs)} docs -> {docs_dir} | {len(terms)} terms",
           file=sys.stderr)
@@ -265,7 +315,10 @@ def main() -> int:
             "like_scan_terms": 0, "per_term_ms": [round(x, 1) for x in ms_list],
         })
 
+    mach, rev = machine_info(), engine_rev()
     for r in results:
+        r["machine"] = mach
+        r["engine_rev"] = rev
         print(f"{r['mode']:8s} p50 {r['p50_ms']:>8.1f} ms | p95 "
               f"{r['p95_ms']:>8.1f} ms | max {r['max_ms']:>8.1f} ms | "
               f"zero {r['zero_rows']}/{r['terms']} | like-scan "

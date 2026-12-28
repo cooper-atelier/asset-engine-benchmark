@@ -31,6 +31,17 @@ Notes / 注意：
 - The **recommended publishable subset** for a public eval is `miracl-zh-mini` + `beir-scifact`
   (plus `beir-nfcorpus` / `miracl-ja-mini` with the SA note). Keep C-MTEB local.
 
+## bench · the committed public subset
+
+| item | source | licence | committed? |
+|---|---|---|---|
+| `bench/corpus.tsv` (6,000 docs / 2.2 MB) | first 6,000 of `miracl-zh-mini` (miracl/miracl) | **Apache-2.0** (Wikipedia-derived text; cite MIRACL, TACL 2023) | ✅ — the one committed data file (see the README) |
+| `bench/terms.txt` / `bench/terms_l2.txt` | derived term lists (no corpus text) | – | ✅ |
+
+The committed subset exists so `tests/test_bench_cjk.py` runs anywhere an engine checkout resolves;
+the full zh-mini and the T2Retrieval profile are rebuilt per the README. `tests/test_smoke.py`
+whitelists `bench/` so no other data file can slip in.
+
 ## L2 · scale profile
 
 | item | source | licence | public? |

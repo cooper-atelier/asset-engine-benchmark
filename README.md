@@ -4,10 +4,11 @@ A **rebuild-from-source, multi-layer benchmark for local asset libraries** — b
 [asset-engine](https://github.com/cooper-atelier/asset-engine), usable for any engine that can
 answer "search this corpus" and "take this asset out with its rights trail".
 
-**No data is committed.** This repository ships the **scripts that fetch the corpus** (Hugging Face
-mirror + open museum/archive APIs), the **scripts that assemble it** into an engine-ready tree and
-database, the **metric definitions and harnesses**, the **reference baseline**, and the **recorded
-scores**. Everything else is rebuilt on demand and verified by sha256.
+**No corpus data is committed — with one exception:** `bench/corpus.tsv`, the first 6,000 docs of
+MIRACL zh-mini (Apache-2.0, 2.2 MB), the public latency/regression set the CJK test slice runs
+against. Everything else is **scripts** — the fetchers (Hugging Face mirror + open museum/archive
+APIs), the assemblers (engine-ready tree + database), the metric definitions and harnesses, the
+reference baseline, and the recorded scores — rebuilt on demand and verified by sha256.
 
 - 中文说明：[`README.zh-CN.md`](README.zh-CN.md)
 - Data licenses & the public/local split: [`DATA_LICENSES.md`](DATA_LICENSES.md)
@@ -94,6 +95,16 @@ python tools/eval_ae.py --dataset datasets/miracl-zh-mini \
 # score a query-model variant on the same qrels (repeatable; note the `=` so argparse keeps it)
 python tools/eval_ae.py … --search-arg=--any --search-arg=--expand
 
+# the in-process sibling (same metrics, no ae subprocess; needs an engine
+# checkout). --corpus takes a materialized doc tree OR a dataset dir
+# (corpus.tsv inside — auto-materialized under --work); the JSON records
+# corpus_type + engine_rev/inputs_sha256/generated_at
+python tools/run_eval.py --corpus datasets/miracl-zh-mini \
+  --queries datasets/miracl-zh-mini/queries_kw.tsv \
+  --qrels   datasets/miracl-zh-mini/qrels_dev.tsv \
+  --max-queries 30 --miss-file datasets/miracl-zh-mini/expect_miss.tsv \
+  --work /tmp/ae_eval --out /tmp/miracl-zh-mini.json
+
 # L3 task/metric level
 python tools/eval_tasks.py --db /tmp/ae_l3.db --ae "$AE_BIN" --out results/l3/eval_tasks.json
 
@@ -164,15 +175,17 @@ To publish a score: drop the JSON under `results/<layer>/` and add a row to the 
 | dataset / query file | engine | nDCG@10 | Recall@10 | MRR@10 | zero-row | wrong "corpus lacks" | p95 | strict miss 0-row |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | beir-scifact / `queries_kw` | R22 `b56ce7f` | 0.6988 | 0.7958 | 0.6824 | 7.5% | 7.5% | 0.085 s | — |
-| beir-scifact / `queries_kw` | R23 working tree | 0.6988 | 0.7958 | 0.6824 | 7.5% | **2.5%** | 0.112 s | **20/20** |
+| beir-scifact / `queries_kw` | R23 `8e32d68` | 0.6988 | 0.7958 | 0.6824 | 7.5% | **2.5%** | 0.115 s | **20/20** |
 | miracl-zh-mini / `queries_kw` | R22 `b56ce7f` | 0.2752 | 0.4861 | 0.2403 | 10.0% | 10.0% | 0.521 s | — |
-| miracl-zh-mini / `queries_kw` | R23 working tree | **0.3936** | **0.5667** | **0.4164** | **3.3%** | **0%** | **0.200 s** | **20/20** |
-| beir-nfcorpus / `queries_beir` (long NL) | R22 / R23 | 0.2110 | 0.1101 | 0.3542 | **45.0%** | 45% → 15% | 0.077 → 0.092 s | 20/20 |
+| miracl-zh-mini / `queries_kw` | R23 `8e32d68` | **0.3936** | **0.5667** | **0.4164** | **3.3%** | **0%** | **0.176 s** | **20/20** |
+| beir-nfcorpus / `queries_beir` (long NL) | R22 / R23 `8e32d68` | 0.2110 | 0.1101 | 0.3542 | **45.0%** | 45% → 15% | 0.077 → 0.096 s | 20/20 |
 
 Reading: the R22 rows are the **pre-fix** baseline (engine without the body-bigram index); the R23
-rows are the **post-fix** working tree. Chinese retrieval went from 0.2752 → 0.3936 nDCG@10 and the
-0-row wrong-claim ("the corpus lacks this subject, fetch externally") from 10% → 0%. The nfcorpus
-long-query 45% zero-row rate is **AND semantics** — `--any` exists for it, but see "known limits".
+rows are the **post-fix** engine, re-run at `8e32d68` — every `results/l1/*.json` now carries
+`engine_rev` + `inputs_sha256` + `generated_at`, so each row is attributable to a revision. Chinese
+retrieval went from 0.2752 → 0.3936 nDCG@10 and the 0-row wrong-claim ("the corpus lacks this
+subject, fetch externally") from 10% → 0%. The nfcorpus long-query 45% zero-row rate is **AND
+semantics** — `--any` exists for it, but see "known limits".
 
 ### L2 · scale/latency (T2Retrieval, 118,605 docs / 103.6 M chars, `--limit 3`)
 
@@ -183,17 +196,17 @@ long-query 45% zero-row rate is **AND semantics** — `--any` exists for it, but
 The CJK cliff reproduced here; on the v5 engine the same shape runs in 0.2–0.7 s on a 145 M-char
 production library (independent cross-check, 2026-12-28).
 
-### L3 · asset layer (R22)
+### L3 · asset layer (R23 `8e32d68`)
 
 | metric | value |
 |---|---:|
 | assets / rights coverage | 627 / **100%** |
 | slots (reviewed) | 115 (20) |
-| slot_hit@10 / slot_precision@10 | 0.9826 / **0.6487** |
+| slot_hit@10 / slot_precision@10 | **0.9913** / **0.6522** |
 | slot 0-row rate | 0.0% |
 | `--publishable` violations | 0 (16 non-publishable assets excluded) |
 | checkout + CREDITS | 3 assets, 7 credit lines (license + sha256) |
-| contact sheet | 222 KB |
+| contact sheet | 208 KB |
 | works | 3 × 8 parts |
 | facets | era 15 · medium 40 · license 22 · tag 40 |
 | orient=portrait | 20/20 |
@@ -228,7 +241,7 @@ tools/                      build · assemble · evaluate · verify (flat, so th
   eval_ae.py                L1 harness for asset-engine (+ zero-row metrics, provenance, --search-arg)
   run_eval.py               L1 harness, in-process against an asset-engine checkout ($AE_ENGINE > ../asset-engine)
   gen_corpus.py             deterministic synthetic corpus (smoke/dev, seeded)
-  eval_tasks.py             L3 task/metric harness
+  eval_tasks.py             L3 task/metric harness (--l3-dir when run from this repo)
   make_manifest.py          manifest.json (sha256 of every file)
   verify.py                 self-check (+ --repair for relocation damage)
 bench/                      the five-mode CJK latency benchmark + the committed 6k public corpus + 20 terms

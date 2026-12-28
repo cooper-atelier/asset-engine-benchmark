@@ -79,3 +79,37 @@ def test_eval_miss_file(tmp_path, capsys):
     assert m["miss_total"] == 3
     assert m["miss_wrong_hits"] == 0
     assert m["miss_zero_row_rate"] == 1.0
+
+def test_eval_dataset_dir_auto_materializes(tmp_path, capsys):
+    """--corpus pointing at a dataset directory (corpus.tsv inside)
+    auto-materializes instead of scanning manifest rows — the trap that
+    scored 0.0 with exit code 0 (R24 review 2.1). The metrics JSON also
+    carries provenance (corpus_type / engine_rev / generated_at /
+    inputs_sha256) like tools/eval_ae.py."""
+    ds = tmp_path / "dataset"
+    ds.mkdir()
+    # a tiny dataset dir: 3 docs, one query whose terms all live in doc A
+    (ds / "corpus.tsv").write_text(
+        "A\tTower\tthe rose window of the tower and the abbey lights\n"
+        "B\tRiver\tnorthbound freight follows the river through the town\n"
+        "C\tField\tdry fields and a stone wall beneath the hill\n",
+        encoding="utf-8")
+    (tmp_path / "queries.tsv").write_text("q0\trose window tower\n",
+                                          encoding="utf-8")
+    (tmp_path / "qrels.tsv").write_text("q0\t0\tA\t1\n", encoding="utf-8")
+    out = tmp_path / "metrics.json"
+    assert run_eval.main(["--corpus", str(ds),
+                          "--queries", str(tmp_path / "queries.tsv"),
+                          "--qrels", str(tmp_path / "qrels.tsv"),
+                          "--work", str(tmp_path / "w"),
+                          "--out", str(out)]) == 0
+    capsys.readouterr()
+    m = json.loads(out.read_text())
+    assert m["queries_evaluated"] == 1
+    assert m["corpus_type"] == "dataset-dir (auto-materialized)"
+    assert m["nDCG@10"] == 1.0            # doc A ranked, positive grade 1
+    assert m["zero_row_rate"] == 0.0
+    assert m["engine_rev"]                # a labeled revision, not null
+    assert m["generated_at"]
+    assert "corpus.tsv" in m["inputs_sha256"]
+    assert "queries.tsv" in m["inputs_sha256"]

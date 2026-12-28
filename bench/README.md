@@ -22,7 +22,10 @@ python bench/run_bench.py --mode all --work /tmp/ae_bench6k --rebuild
 python bench/run_bench.py --corpus datasets/cmteb-t2retrieval/corpus.tsv \
     --work /tmp/ae_bench_t2 --mode all --rebuild
 
-# with the L2 ground truth (per-term full-set hit counts)
+# with the L2 ground truth (per-term full-set hit counts). With no
+# --terms, the terms ARE the truth table's query column — the default
+# terms.txt overlaps it at only 2 of 18 (bench/terms_l2.txt is that
+# 18-term set, committed for explicit use)
 python bench/run_bench.py --corpus datasets/cmteb-t2retrieval/corpus.tsv \
     --ground-truth L2_scale/queries_hot.tsv --mode engine --rebuild
 ```
@@ -31,10 +34,19 @@ python bench/run_bench.py --corpus datasets/cmteb-t2retrieval/corpus.tsv \
 checkout resolves: the committed corpus, the 20 committed terms,
 engine mode — `like_scan == 0` is the regression catcher (a query path
 that slid back to corpus-scale LIKE scans reports it per term),
-p95 < 500 ms the budget. Without `../asset-engine` (or `$AE_ENGINE`)
-the module skips — the upstream CI runs engine-free by design.
+p95 < 600 ms the budget (the same commit measured 481 and 562 ms on
+two M4 Pros; result JSONs record `machine` + `engine_rev` so a number
+is only comparable against its own labels). Without
+`../asset-engine` (or `$AE_ENGINE`) the module skips — the upstream CI
+runs engine-free by design.
 
 ## Corpus
+
+`terms_l2.txt` — the 18 query terms of the L2 latency truth table
+(`results/l2/queries_hot.tsv`), for explicit `--terms` use with
+`--ground-truth`; the default `terms.txt` overlaps that table at only
+2 of 18, so `--ground-truth` without `--terms` reads the truth table's
+own query column instead.
 
 `corpus.tsv` — the first 6,000 docs of **MIRACL zh-mini**
 (docid / title / text). MIRACL is Apache-2.0; the mini subset is built
@@ -88,6 +100,11 @@ T2Retrieval 118,605 docs / 103.6M chars:
 | fts61 | 2.2 | 8.2 | 21 | 1/20 | – |
 | trigram | 0.0 | 0.0 | 0.1 | **20/20** | – |
 | grep | 5,868 | 11,736 | 20,408 | 0/20 | – |
+
+(The result JSON records `machine` + `engine_rev` — the review machine
+measured p50 535 / p95 562 / max 562 on the same commit and corpus, so
+machine spread is real and a number is only comparable against its own
+labels; hence the 600 ms test budget.)
 
 Reading:
 

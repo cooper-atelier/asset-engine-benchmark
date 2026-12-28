@@ -5,6 +5,13 @@
         --qrels qrels.tsv [--db PATH] [--limit 100] [--max-queries N]
         [--run run.tsv] [--baseline prev.json] [--miss-file F] [--json]
 
+--corpus takes a materialized doc tree (one .md per doc) OR a dataset
+directory containing corpus.tsv — the latter is auto-materialized under
+--work (scanning a dataset dir directly would index manifest rows, not
+documents, and score 0 silently). The output JSON records corpus_type
+plus provenance (engine_rev / generated_at / inputs_sha256), matching
+tools/eval_ae.py's fields.
+
 The engine is imported in-process; the checkout resolves as
 $AE_ENGINE > the sibling ../asset-engine directory. (The CLI-driven
 sibling is tools/eval_ae.py — same metrics, any engine that answers
@@ -29,9 +36,11 @@ cmteb-t2retrieval is the local latency profile.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
+import subprocess
 import sys
 import time
 import urllib.parse
@@ -40,6 +49,32 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent          # repo root
 ENGINE = Path(os.environ.get("AE_ENGINE") or ROOT.parent / "asset-engine")
 sys.path.insert(0, str(ENGINE))
+sys.path.insert(0, str(ROOT / "tools"))
+
+
+def file_sha256(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def engine_rev() -> str | None:
+    """The engine checkout's git HEAD, -dirty when the working tree has
+    changes (a score is only comparable against a labeled revision)."""
+    try:
+        head = subprocess.run(
+            ["git", "-C", str(ENGINE), "rev-parse", "--short", "HEAD"],
+            capture_output=True, text=True, timeout=10)
+        if head.returncode != 0:
+            return None
+        dirty = subprocess.run(
+            ["git", "-C", str(ENGINE), "status", "--porcelain"],
+            capture_output=True, text=True, timeout=20).stdout.strip()
+        return head.stdout.strip() + ("-dirty" if dirty else "")
+    except Exception:
+        return None
 
 try:
     from asset_engine import cli as cli_mod        # noqa: E402
@@ -77,7 +112,12 @@ def docids_of(conn, asset_id: int) -> list[str]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--corpus", required=True)
+    ap.add_argument("--corpus", required=True,
+                    help="a materialized doc tree (one .md per doc), or a "
+                         "dataset directory containing corpus.tsv — the "
+                         "latter is auto-materialized under --work (a "
+                         "dataset dir scanned directly would index manifest "
+                         "rows, not documents, and score 0 silently)")
     ap.add_argument("--queries", required=True)
     ap.add_argument("--qrels", required=True)
     ap.add_argument("--db", default=None,
@@ -107,6 +147,17 @@ def main(argv=None) -> int:
     if args.max_queries:
         queries = queries[:args.max_queries]
 
+    # ---- corpus type: doc tree, or dataset dir (auto-materialize)
+    corpus_root = Path(args.corpus).resolve()
+    corpus_type = "doc-tree"
+    if (corpus_root / "corpus.tsv").is_file():
+        corpus_type = "dataset-dir (auto-materialized)"
+        mat = Path(args.work) / "corpus"
+        from materialize_docs import materialize_corpus
+        n_docs, docs_dir = materialize_corpus(
+            str(corpus_root / "corpus.tsv"), str(mat))
+        corpus_root = Path(docs_dir).resolve()
+
     # ---- the db
     from asset_engine import db as dbmod
     if args.db:
@@ -123,8 +174,7 @@ def main(argv=None) -> int:
         conn = dbmod.init_db(dbp)
         conn.execute("INSERT INTO roots(name, path, label) "
                      "VALUES('eval', ?, ?)",
-                     (str(Path(args.corpus).resolve()),
-                      str(Path(args.corpus).resolve())))
+                     (str(corpus_root), str(corpus_root)))
         conn.commit()
         from asset_engine import scan as scan_mod
         scan_mod.scan(conn)
@@ -197,7 +247,8 @@ def main(argv=None) -> int:
         return round(s[min(len(s) - 1, max(0, int(round(q * (len(s) - 1)))))], 1)
 
     metrics = {
-        "corpus": str(Path(args.corpus).resolve()),
+        "corpus": str(corpus_root),
+        "corpus_type": corpus_type,
         "queries_evaluated": n_eval,
         "nDCG@10": round(sum(ndcg) / n_eval, 4) if n_eval else 0.0,
         "Recall@10": round(sum(rec10) / n_eval, 4) if n_eval else 0.0,
@@ -214,6 +265,18 @@ def main(argv=None) -> int:
         metrics["miss_wrong_hits"] = miss_hits
         metrics["miss_zero_row_rate"] = round(
             (miss_total - miss_hits) / miss_total, 4)
+
+    # provenance — a score is only comparable if the engine revision AND
+    # the exact inputs are recorded (matches tools/eval_ae.py's fields)
+    metrics["engine_rev"] = engine_rev()
+    metrics["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    src_corpus = (Path(args.corpus) / "corpus.tsv"
+                  if corpus_type.startswith("dataset") else None)
+    metrics["inputs_sha256"] = {
+        os.path.basename(p): file_sha256(p)
+        for p in (src_corpus, args.queries, args.qrels, args.miss_file)
+        if p
+    }
     if args.run:
         Path(args.run).write_text("\n".join(run_lines) + "\n",
                                   encoding="utf-8")

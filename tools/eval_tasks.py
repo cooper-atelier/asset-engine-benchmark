@@ -69,13 +69,18 @@ def main():
     ap.add_argument("--slot-limit", type=int, default=0)
     ap.add_argument("--engine-rev", default=None,
                     help="engine revision label for the result (default: $AE_REV, else git HEAD of the ae checkout)")
+    ap.add_argument("--l3-dir", default=L3,
+                    help="the L3_media directory — pass the corpus checkout's "
+                         "when running from the benchmark repo (which has no "
+                         "L3_media of its own)")
     args = ap.parse_args()
+    l3 = args.l3_dir
 
-    rows = [json.loads(l) for l in open(os.path.join(L3, "metadata/assets.jsonl"), encoding="utf-8")]
+    rows = [json.loads(l) for l in open(os.path.join(l3, "metadata/assets.jsonl"), encoding="utf-8")]
     sha2asset = {r["sha256"]: r["asset"] for r in rows}
     by_asset = {r["asset"]: r for r in rows}
 
-    slots = [json.loads(l) for l in open(os.path.join(L3, "annotations/slots.jsonl"), encoding="utf-8")]
+    slots = [json.loads(l) for l in open(os.path.join(l3, "annotations/slots.jsonl"), encoding="utf-8")]
     if args.slot_limit:
         slots = slots[: args.slot_limit]
     res = {}
@@ -184,7 +189,7 @@ def main():
     res["db"] = args.db
     res["generated_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
     res["engine_rev"] = engine_rev(args.ae, getattr(args, "engine_rev", None))
-    assets_jsonl = os.path.join(L3, "metadata", "assets.jsonl")
+    assets_jsonl = os.path.join(l3, "metadata", "assets.jsonl")
     if os.path.exists(assets_jsonl):
         res["corpus_rev"] = file_sha256(assets_jsonl)[:16]
     os.makedirs(os.path.dirname(args.out), exist_ok=True)

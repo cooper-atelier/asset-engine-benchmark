@@ -3,8 +3,10 @@
 一个**从源码重建的多层素材库基准**，为 [asset-engine](https://github.com/cooper-atelier/asset-engine)
 而建；任何能「检索这个语料」并「带权利把素材取出去」的引擎都可以用它打分。
 
-**本仓库不提交任何数据。** 只提交：**抓取语料的脚本**（HF 镜像 + 开放博物馆/档案 API）、**把语料组装成引擎可用形态的脚本**、
-**指标定义与评测 harness**、**参照基线**、**已记录的成绩**。其余全部按需重建，并用 sha256 校验。
+**本仓库不提交语料数据——只有一处例外：** `bench/corpus.tsv`，MIRACL zh-mini 前 6,000 篇
+（Apache-2.0，2.2 MB），即 CJK 测试切片所跑的公开延迟/回归集。其余全部是**脚本**：
+**抓取语料的脚本**（HF 镜像 + 开放博物馆/档案 API）、**把语料组装成引擎可用形态的脚本**、
+**指标定义与评测 harness**、**参照基线**、**已记录的成绩**——按需重建，并用 sha256 校验。
 
 - English: [`README.md`](README.md)
 - 数据许可与 public/local 划分：[`DATA_LICENSES.md`](DATA_LICENSES.md)
@@ -86,6 +88,16 @@ python tools/eval_ae.py --dataset datasets/miracl-zh-mini \
 # 在同一份 qrels 上给 query 模型变体打分（可重复；注意用 `=`，否则 argparse 会吃掉）
 python tools/eval_ae.py … --search-arg=--any --search-arg=--expand
 
+# 进程内同胞 harness（同指标、不起 ae 子进程；需要 engine checkout）。
+# --corpus 收两种形态：物化后的文档树，或数据集目录（内含 corpus.tsv——
+# 自动在 --work 下物化；直接扫数据集目录只会索引 manifest 行，静默 0 分）。
+# 结果 JSON 记录 corpus_type + engine_rev/inputs_sha256/generated_at
+python tools/run_eval.py --corpus datasets/miracl-zh-mini \
+  --queries datasets/miracl-zh-mini/queries_kw.tsv \
+  --qrels   datasets/miracl-zh-mini/qrels_dev.tsv \
+  --max-queries 30 --miss-file datasets/miracl-zh-mini/expect_miss.tsv \
+  --work /tmp/ae_eval --out /tmp/miracl-zh-mini.json
+
 # L3 任务/指标层
 python tools/eval_tasks.py --db /tmp/ae_l3.db --ae "$AE_BIN" --out results/l3/eval_tasks.json
 
@@ -152,13 +164,15 @@ L3 的硬链接会退化成「字节相同的独立副本」。repair 会把符�
 | 数据集 / query 文件 | 引擎 | nDCG@10 | Recall@10 | MRR@10 | 0 行率 | 0 行却怪语料 | p95 | 严格负控 0 行 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
 | beir-scifact / `queries_kw` | R22 `b56ce7f` | 0.6988 | 0.7958 | 0.6824 | 7.5% | 7.5% | 0.085 s | — |
-| beir-scifact / `queries_kw` | R23 工作树 | 0.6988 | 0.7958 | 0.6824 | 7.5% | **2.5%** | 0.112 s | **20/20** |
+| beir-scifact / `queries_kw` | R23 `8e32d68` | 0.6988 | 0.7958 | 0.6824 | 7.5% | **2.5%** | 0.115 s | **20/20** |
 | miracl-zh-mini / `queries_kw` | R22 `b56ce7f` | 0.2752 | 0.4861 | 0.2403 | 10.0% | 10.0% | 0.521 s | — |
-| miracl-zh-mini / `queries_kw` | R23 工作树 | **0.3936** | **0.5667** | **0.4164** | **3.3%** | **0%** | **0.200 s** | **20/20** |
-| beir-nfcorpus / `queries_beir`（长问句） | R22 / R23 | 0.2110 | 0.1101 | 0.3542 | **45.0%** | 45% → 15% | 0.077 → 0.092 s | 20/20 |
+| miracl-zh-mini / `queries_kw` | R23 `8e32d68` | **0.3936** | **0.5667** | **0.4164** | **3.3%** | **0%** | **0.176 s** | **20/20** |
+| beir-nfcorpus / `queries_beir`（长问句） | R22 / R23 `8e32d68` | 0.2110 | 0.1101 | 0.3542 | **45.0%** | 45% → 15% | 0.077 → 0.096 s | 20/20 |
 
-读法：R22 行是**修复前**基线（无 body 索引）；R23 行是**修复后**工作树。中文检索 nDCG@10 从 0.2752 → 0.3936，
-「0 行却怪语料没有、去外部抓」的误判从 10% → 0%。nfcorpus 长问句 45% 的 0 行来自 **AND 语义**——`--any` 就是为它准备的（见「已知限制」）。
+读法：R22 行是**修复前**基线（无 body 索引）；R23 行是**修复后**引擎，在 `8e32d68` 上重跑——每个
+`results/l1/*.json` 现在都带 `engine_rev` + `inputs_sha256` + `generated_at`，每行成绩都可归因到一个版本。
+中文检索 nDCG@10 从 0.2752 → 0.3936，「0 行却怪语料没有、去外部抓」的误判从 10% → 0%。nfcorpus 长问句
+45% 的 0 行来自 **AND 语义**——`--any` 就是为它准备的（见「已知限制」）。
 
 ### L2 · 规模/延迟（T2Retrieval，118,605 篇 / 1.036 亿字符，`--limit 3`）
 
@@ -168,17 +182,17 @@ L3 的硬链接会退化成「字节相同的独立副本」。repair 会把符�
 
 CJK 悬崖在这里复现；在 v5 引擎上，同一形状在 1.45 亿字符的生产库上是 0.2–0.7 s（2026-12-28 独立交叉验证）。
 
-### L3 · 素材层（R22）
+### L3 · 素材层（R23 `8e32d68`）
 
 | 指标 | 值 |
 |---|---:|
 | 资产 / rights 覆盖 | 627 / **100%** |
 | slots（人工复核） | 115（20） |
-| slot_hit@10 / slot_precision@10 | 0.9826 / **0.6487** |
+| slot_hit@10 / slot_precision@10 | **0.9913** / **0.6522** |
 | slot 0 行率 | 0.0% |
 | `--publishable` 违规 | 0（16 个不可发布资产被排除） |
 | checkout + CREDITS | 3 件，7 行 credits（license + sha256） |
-| 联系表 | 222 KB |
+| 联系表 | 208 KB |
 | works | 3 组 × 8 parts |
 | facets | era 15 · medium 40 · license 22 · tag 40 |
 | orient=portrait | 20/20 |
@@ -211,7 +225,7 @@ tools/                      构建 · 组装 · 评测 · 自检（保持扁平�
   eval_ae.py                L1 harness（+ 0 行指标、provenance、--search-arg）
   run_eval.py               L1 harness，进程内直跑 asset-engine（$AE_ENGINE > ../asset-engine）
   gen_corpus.py             确定性合成语料（smoke/dev，固定 seed）
-  eval_tasks.py             L3 任务/指标 harness
+  eval_tasks.py             L3 任务/指标 harness（在本仓库运行时加 --l3-dir）
   make_manifest.py          manifest.json（每个文件的 sha256）
   verify.py                 自检（+ --repair 修搬运损伤）
 bench/                      五模式 CJK 延迟基准 + 已提交的 6k 公开语料 + 20 个词

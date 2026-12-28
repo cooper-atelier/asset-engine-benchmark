@@ -50,6 +50,23 @@ def test_results_contain_metrics_not_data():
             assert len(lines) <= 25, f"{p} has {len(lines)} rows — that is corpus data"
 
 
+def test_bench_files_whitelisted():
+    """bench/ is the ONE committed data directory (the README's exception):
+    corpus.tsv (MIRACL zh-mini first 6k, Apache-2.0, <= 3 MB) + the two
+    term lists + the harness + its README. Anything else is corpus data
+    that slipped in (R24 review 2.2)."""
+    allowed = {"README.md", "run_bench.py", "terms.txt", "terms_l2.txt"}
+    for p in (ROOT / "bench").rglob("*"):
+        if not p.is_file():
+            continue
+        rel = str(p.relative_to(ROOT / "bench"))
+        if rel == "corpus.tsv":
+            assert p.stat().st_size <= 3_000_000, \
+                f"corpus.tsv grew to {p.stat().st_size} B — that is no longer the 6k subset"
+            continue
+        assert rel in allowed, f"bench/{rel} is not whitelisted — corpus data?"
+
+
 def test_verify_help_runs():
     r = subprocess.run([sys.executable, str(TOOLS / "verify.py"), "--help"],
                        capture_output=True, text=True)
