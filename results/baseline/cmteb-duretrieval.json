@@ -1,0 +1,9 @@
+{
+  "queries_evaluated": 2000,
+  "nDCG@10": 0.5708,
+  "Recall@10": 0.583,
+  "Recall@100": 0.781,
+  "MRR@10": 0.7166,
+  "queries_total_in_qrels": 2000,
+  "latency_s_per_query": 0.0135
+}

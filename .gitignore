@@ -1,13 +1,14 @@
-# --- rebuilt corpus artefacts: never commit data ---
-datasets/
-L0_formats/
-L1_eval/
-L2_scale/
-L3_media/
-baseline/
-manifest.json
-fetch-out/
-_raw/
+# --- rebuilt corpus artefacts: never commit data (root-anchored on purpose so
+#     results/baseline/ — the recorded reference metrics — stays tracked) ---
+/datasets/
+/L0_formats/
+/L1_eval/
+/L2_scale/
+/L3_media/
+/baseline/
+/manifest.json
+/fetch-out/
+/_raw/
 
 # --- engine / scratch ---
 *.db
