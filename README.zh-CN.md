@@ -209,12 +209,16 @@ tools/                      构建 · 组装 · 评测 · 自检（保持扁平�
   apply_l3.py               L3 -> asset-engine 库（scan + adopt-manifest + era/medium + works + relations）
   eval_retrieval.py         参照基线（SQLite FTS5 bigram BM25）+ nDCG/Recall/MRR
   eval_ae.py                L1 harness（+ 0 行指标、provenance、--search-arg）
+  run_eval.py               L1 harness，进程内直跑 asset-engine（$AE_ENGINE > ../asset-engine）
+  gen_corpus.py             确定性合成语料（smoke/dev，固定 seed）
   eval_tasks.py             L3 任务/指标 harness
   make_manifest.py          manifest.json（每个文件的 sha256）
   verify.py                 自检（+ --repair 修搬运损伤）
+bench/                      五模式 CJK 延迟基准 + 已提交的 6k 公开语料 + 20 个词
 results/                    已记录指标（baseline / l1 / l2 / l3）—— 不含语料数据
 docs/                       语料 README、v2 设计草案、公开子集表（中文）
-tests/                      离线 smoke 测试（不联网、不需要引擎）
+tests/                      离线 smoke 测试（不联网、不需要引擎 ——
+                            两个碰引擎的模块在没有 checkout 时自动 skip）
 ```
 
 ---

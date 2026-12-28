@@ -226,12 +226,16 @@ tools/                      build · assemble · evaluate · verify (flat, so th
   apply_l3.py               L3 -> asset-engine DB (scan + adopt-manifest + era/medium + works + relations)
   eval_retrieval.py         reference baseline (SQLite FTS5 bigram BM25) + nDCG/Recall/MRR
   eval_ae.py                L1 harness for asset-engine (+ zero-row metrics, provenance, --search-arg)
+  run_eval.py               L1 harness, in-process against an asset-engine checkout ($AE_ENGINE > ../asset-engine)
+  gen_corpus.py             deterministic synthetic corpus (smoke/dev, seeded)
   eval_tasks.py             L3 task/metric harness
   make_manifest.py          manifest.json (sha256 of every file)
   verify.py                 self-check (+ --repair for relocation damage)
+bench/                      the five-mode CJK latency benchmark + the committed 6k public corpus + 20 terms
 results/                    recorded metrics (baseline, l1, l2, l3) — no corpus data
 docs/                       corpus README, v2 design draft, public-subset table (zh)
-tests/                      offline smoke tests (no network, no engine required)
+tests/                      offline smoke tests (no network, no engine required —
+                            the two engine-touching modules skip without a checkout)
 ```
 
 ---

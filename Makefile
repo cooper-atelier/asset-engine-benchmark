@@ -5,7 +5,7 @@ ENGINE ?= /tmp/asset-engine
 DS ?= datasets/miracl-zh-mini
 QF ?= queries_kw
 
-.PHONY: help l0 l1-patch l1-miss l2-queries l2-bench l3-fetch l3-slots l3-apply \
+.PHONY: help l0 l1-patch l1-miss l2-queries l2-bench bench l3-fetch l3-slots l3-apply \
         eval-l1 eval-l3 baseline verify repair manifest smoke
 
 help:
@@ -25,6 +25,9 @@ l2-queries:    ## L2 hot-term table (with true hit counts)
 
 l2-bench:      ## L2 tiered latency bench (needs $(AE))
 	$(PY) tools/make_l2.py bench --tier 118605 --queries-limit 6 --ae $(AE)
+
+bench:         ## five-mode CJK latency bench (engine mode needs ../asset-engine or $AE_ENGINE)
+	$(PY) bench/run_bench.py --mode all --rebuild
 
 l3-fetch:      ## L3 fetch + derive + assemble (network; stages are independent)
 	$(PY) tools/l3_fetch.py met cma commons openverse coco fsd50k objaverse fonts synth_rights derive assemble
