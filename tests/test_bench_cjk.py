@@ -13,7 +13,9 @@ runs engine-free by design).
 
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -76,3 +78,37 @@ def test_bench_cjk_engine(bench_env):
     assert p95 < 600, f"p95 {p95:.0f} ms over the 600 ms budget"
     assert like_scan == 0, "a term fell back to the LIKE tier"
     assert zero == 0, "the corpus should cover every term"
+
+
+def test_backtest_probe_slice(bench_env, tmp_path):
+    """The ladder backtest's probe half over a one-moment journal: the
+    tool runs against an engine checkout, reports the moment, and the
+    paired half stays off (it wants the model + a DB copy)."""
+    conn, docs_dir = bench_env
+    import asset_engine.session as sess_mod
+    s = sess_mod.open_session(conn, project=str(docs_dir), purpose="椭圆")
+    rows = search_mod.search(conn, query="椭圆", limit=1)
+    assert rows, "the corpus should hold 椭圆"
+    sess_mod.record_event(conn, "extract", asset_id=rows[0]["asset_id"],
+                          session=s["session_uid"], purpose_note="椭圆")
+    # Q3: an INHERITED purpose creates no moment — a second session's
+    # bare extract (which inherits + flags) must not add one
+    s2 = sess_mod.open_session(conn, project=str(docs_dir), purpose="椭圆",
+                               allow_multiple=True)
+    sess_mod.record_event(conn, "extract", asset_id=rows[0]["asset_id"],
+                          session=s2["session_uid"])
+    conn.commit()          # record_event never commits — the caller does
+    dbp = conn.execute("PRAGMA database_list").fetchone()[2]
+    out = tmp_path / "bt.json"
+    r = subprocess.run(
+        [sys.executable, str(ROOT / "tools" / "backtest_recommend.py"),
+         "--db", dbp, "--no-paired",
+         "--engine", str(ENGINE), "--out", str(out)],
+        capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-800:]
+    d = json.loads(out.read_text(encoding="utf-8"))
+    assert d["probe"]["moments"] == 1
+    assert d["probe"]["acceptances"] == 1
+    assert d["probe"]["coverage_pct"] in (0.0, 100.0)
+    assert d["paired"] is None, "--no-paired"
+    assert d["engine_rev"], "provenance: the engine revision is labeled"

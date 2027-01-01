@@ -101,6 +101,14 @@ python tools/run_eval.py --corpus datasets/miracl-zh-mini \
 # L3 任务/指标层
 python tools/eval_tasks.py --db /tmp/ae_l3.db --ae "$AE_BIN" --out results/l3/eval_tasks.json
 
+# 推荐梯子的日志原生指标：probe（双口径覆盖率 / accepted@k / none-vs-taken / 重复）
+# + paired R0-vs-v0 名次胜率（读存储的 options 空间分数）。probe 只读；
+# paired 会写 recommend 事件 —— --db 指一份副本。引擎：$AE_ENGINE > ../asset-engine。
+# --synthetic-file 附加 F2 调优集到 probe.synthetic（只报告、永不进门槛 ——
+# 门槛看真实 purpose）
+python tools/backtest_recommend.py --db /tmp/ae_rec/db_copy --paired \
+  --out results/recommend/backtest.json
+
 # 参照基线（SQLite FTS5 bigram BM25，与引擎无关）
 python tools/eval_retrieval.py --corpus datasets/beir-scifact/corpus.tsv \
   --queries datasets/beir-scifact/queries.tsv --qrels datasets/beir-scifact/qrels.tsv \
@@ -129,6 +137,13 @@ L3 的硬链接会退化成「字节相同的独立副本」。repair 会把符�
    （sha256 去重会把 docid 藏到非主 location 后面），用 `urllib.parse.unquote(basename)`。
 2. **L3** —— 一个由 `apply_l3.py` 产出的库（含 assets/rights/tags/works/relations）；`eval_tasks.py` 会用
    agent 真正会问的问题去问 CLI。
+3. **日志** —— `backtest_recommend.py` 回放引擎自己的 session journal，用引擎的唯一定义
+   （`journal_moments`）：有 recommend 事件的 session 每个 recommend 事件出一个 moment
+   （键 `rec-<event_id>`，slate = 存储的候选表）；纯 extract 的 session 按**明示** purpose
+   分组（继承的 purpose 不成 moment）；测试 session 排除。probe 报**两个**覆盖率 ——
+   `coverage_recall`（新鲜 top-cap 回放，可改进的下界，embedder 的目标、门槛看它）与
+   `coverage_slate`（梯子实际渲染过的候选 —— 重排器的历史上限）。probe 半边只读；
+   paired 半边会写 recommend 事件，所以要一份库副本。
 
 每个结果 JSON 都记录 provenance，使成绩在**引擎更新与语料更新**之间仍可比较：
 
@@ -200,6 +215,24 @@ CJK 悬崖在这里复现；在 v5 引擎上，同一形状在 1.45 亿字符的
 
 `slot_hit` 高是因为 need 与元数据同源（对「元数据→检索」链路是上界）；**`slot_precision` 0.65 才是可用信号**。
 
+### L4 · 推荐梯子（日志原生 —— 生产 journal，schema_ver 2）
+
+| 指标 | 值 |
+|---|---:|
+| moments / 接受数 | 14 / 110（验证 session 已排除） |
+| coverage_recall（top-25，`--expand --any`） | **4.5%**（5/110） |
+| coverage_slate | 待生产日志出现已决议的 recommend moment |
+| accepted@k（top-25 内 ≥1 个被取资产） | 14.3%（2/14） |
+| none-vs-taken（召回什么都没给出的 moment） | 12/14 |
+| 重复资产（跨 ≥2 个 moment 被取） | 11 |
+| paired v0 vs R0（上一轮基线，可比较的 moment） | 1W / 1L / 0T —— 13/15 缺席 |
+
+paired 胜率只在召回给出过答案的地方有意义：15 个 moment 里有 13 个，被取资产根本挤不进
+25 个候选 —— 覆盖率问题透过梯子显形。这是 recall-first 重定范围（embedder）的回归基线，
+不是排序结论。字段语义在 `results/recommend/README.md`（schema_ver 2：moment 键、双口径
+覆盖率、real/synthetic 标签、provenance），逐 moment 明细 + provenance 在
+`results/recommend/backtest.json`。
+
 ---
 
 > **CI**：`docs/github-actions-ci.yml` 是现成的 GitHub Actions 工作流（编译全部工具 + 离线 smoke 测试）。
@@ -224,12 +257,13 @@ tools/                      构建 · 组装 · 评测 · 自检（保持扁平�
   eval_retrieval.py         参照基线（SQLite FTS5 bigram BM25）+ nDCG/Recall/MRR
   eval_ae.py                L1 harness（+ 0 行指标、provenance、--search-arg）
   run_eval.py               L1 harness，进程内直跑 asset-engine（$AE_ENGINE > ../asset-engine）
+  backtest_recommend.py     梯子日志指标：probe（只读）+ paired R0-vs-v0（$AE_ENGINE > ../asset-engine）
   gen_corpus.py             确定性合成语料（smoke/dev，固定 seed）
   eval_tasks.py             L3 任务/指标 harness（在本仓库运行时加 --l3-dir）
   make_manifest.py          manifest.json（每个文件的 sha256）
   verify.py                 自检（+ --repair 修搬运损伤）
 bench/                      五模式 CJK 延迟基准 + 已提交的 6k 公开语料 + 20 个词
-results/                    已记录指标（baseline / l1 / l2 / l3）—— 不含语料数据
+results/                    已记录指标（baseline / l1 / l2 / l3 / recommend）—— 不含语料数据
 docs/                       语料 README、v2 设计草案、公开子集表（中文）
 tests/                      离线 smoke 测试（不联网、不需要引擎 ——
                             两个碰引擎的模块在没有 checkout 时自动 skip）

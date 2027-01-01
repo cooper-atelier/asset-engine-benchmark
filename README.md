@@ -108,6 +108,15 @@ python tools/run_eval.py --corpus datasets/miracl-zh-mini \
 # L3 task/metric level
 python tools/eval_tasks.py --db /tmp/ae_l3.db --ae "$AE_BIN" --out results/l3/eval_tasks.json
 
+# the ladder's journal-native metrics: probe (dual coverage / accepted@k /
+# none-vs-taken / repeat) + the paired R0-vs-v0 rank win-rate from the
+# stored options-space scores. Probe is read-only; paired WRITES recommend
+# events — point --db at a COPY. Engine: $AE_ENGINE > ../asset-engine.
+# --synthetic-file adds the F2 tuning set under probe.synthetic (reported,
+# never gated — the gate is the REAL purposes)
+python tools/backtest_recommend.py --db /tmp/ae_rec/db_copy --paired \
+  --out results/recommend/backtest.json
+
 # reference baseline (SQLite FTS5 bigram BM25, no engine involved)
 python tools/eval_retrieval.py --corpus datasets/beir-scifact/corpus.tsv \
   --queries datasets/beir-scifact/queries.tsv --qrels datasets/beir-scifact/qrels.tsv \
@@ -138,6 +147,14 @@ Any engine can be scored; the harnesses only assume:
    non-primary locations) with `urllib.parse.unquote(basename)`.
 2. **L3** — a database with the assets, rights, tags, works and relations that `apply_l3.py`
    produces; `eval_tasks.py` then asks the CLI the same questions an agent would.
+3. **Journal** — `backtest_recommend.py` replays the engine's OWN session journal, on the engine's
+   single moment rule (`journal_moments`): a session with recommend events yields one moment per
+   recommend event (key `rec-<event_id>`, slate = the stored candidate list); an extract-only
+   session yields stated purposes (`ext-…`; inherited purposes create no moment); test sessions
+   are excluded. The probe reports TWO coverage numbers — `coverage_recall` (a fresh top-cap
+   replay, the improvable lower bound the embedder targets) and `coverage_slate` (the assets the
+   ladder ACTUALLY rendered — the reranker's historical ceiling). The probe half is read-only; the
+   paired half writes recommend events, so it wants a DB copy.
 
 Every result JSON records its provenance so scores stay comparable across **engine updates and
 corpus updates**:
@@ -215,6 +232,27 @@ production library (independent cross-check, 2026-12-28).
 `slot_hit` is high because the needs are generated from the same metadata fields (an upper bound for
 the metadata→retrieval path); **`slot_precision` 0.65 is the usable signal**.
 
+### L4 · recommend ladder (journal-native — production journal, schema_ver 2)
+
+| metric | value |
+|---|---:|
+| moments / acceptances | 14 / 110 (the verification session excluded) |
+| coverage_recall (top-25, `--expand --any`) | **4.5%** (5/110) |
+| coverage_slate | pending resolved recommend moments in the prod journal |
+| accepted@k (≥1 taken asset in top-25) | 14.3% (2/14) |
+| none-vs-taken (moments recall offered nothing) | 12/14 |
+| repeat assets (taken across ≥2 moments) | 11 |
+| paired v0 vs R0 (prior-round baseline, comparable moments) | 1W / 1L / 0T — 13/15 absent |
+
+The paired win-rate only means something where recall offered an answer: in 13 of 15 moments a
+taken asset never made the 25 candidates — the coverage problem showing through the ladder. This
+is the regression baseline for the recall-first re-scope (the embedder), not a ranking verdict.
+`results/recommend/backtest.json` (schema_ver 2) carries the per-moment breakdown + provenance;
+`results/recommend/README.md` defines every field. The committed baseline (2027-01-01, prod
+journal): 14 moments (the verification session excluded), 110 acceptances, coverage 4.5%,
+accepted@k 14.3%, none-vs-taken 12 — slate coverage appears once the prod journal holds
+recommend events with resolutions.
+
 ---
 
 > **CI**: `docs/github-actions-ci.yml` is a ready GitHub Actions workflow (compile every tool +
@@ -240,12 +278,13 @@ tools/                      build · assemble · evaluate · verify (flat, so th
   eval_retrieval.py         reference baseline (SQLite FTS5 bigram BM25) + nDCG/Recall/MRR
   eval_ae.py                L1 harness for asset-engine (+ zero-row metrics, provenance, --search-arg)
   run_eval.py               L1 harness, in-process against an asset-engine checkout ($AE_ENGINE > ../asset-engine)
+  backtest_recommend.py     ladder journal metrics: probe (read-only) + paired R0-vs-v0 ($AE_ENGINE > ../asset-engine)
   gen_corpus.py             deterministic synthetic corpus (smoke/dev, seeded)
   eval_tasks.py             L3 task/metric harness (--l3-dir when run from this repo)
   make_manifest.py          manifest.json (sha256 of every file)
   verify.py                 self-check (+ --repair for relocation damage)
 bench/                      the five-mode CJK latency benchmark + the committed 6k public corpus + 20 terms
-results/                    recorded metrics (baseline, l1, l2, l3) — no corpus data
+results/                    recorded metrics (baseline, l1, l2, l3, recommend) — no corpus data
 docs/                       corpus README, v2 design draft, public-subset table (zh)
 tests/                      offline smoke tests (no network, no engine required —
                             the two engine-touching modules skip without a checkout)
