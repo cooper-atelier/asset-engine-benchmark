@@ -3,7 +3,7 @@
 metrics (engine decision 0011, review §4.8).
 
     python tools/backtest_recommend.py [--db PATH] [--cap 25]
-        [--flags expand,any] [--model v0] [--paired | --no-paired]
+        [--flags expand,any] [--vec K] [--model v0] [--paired | --no-paired]
         [--out results/recommend/backtest.json] [--json]
 
 Two layers:
@@ -290,6 +290,10 @@ def main() -> int:
     ap.add_argument("--flags", default="expand,any",
                     help="comma list of recall flags (expand,any,exact,"
                          "substring)")
+    ap.add_argument("--vec", type=int, default=0,
+                    help="vector-recall quota (the v2 tier): vec_k rides "
+                         "the probe's flags — needs `ae vec build` in the "
+                         "db (0 = lexical only)")
     ap.add_argument("--model", default="v0", choices=("r0", "v0"))
     ap.add_argument("--limit", type=int, help="most recent N moments")
     ap.add_argument("--synthetic-file",
@@ -319,6 +323,8 @@ def main() -> int:
             flags["any_"] = True
         elif f:
             flags[f] = True
+    if args.vec:
+        flags["vec_k"] = args.vec
 
     synth = None
     if args.synthetic_file:
