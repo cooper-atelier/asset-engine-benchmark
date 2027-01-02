@@ -253,6 +253,86 @@ journal): 14 moments (the verification session excluded), 110 acceptances, cover
 accepted@k 14.3%, none-vs-taken 12 — slate coverage appears once the prod journal holds
 recommend events with resolutions.
 
+### L5 · sim→LoRA (the virtual user — v1's training data, ground truth known)
+
+The ladder's v1 rung trains on ~200 resolved moments the journal accrues in 8–10 weeks. The
+simulator makes the wait measurable: N **virtual users** with task-side purposes (never
+asset-derived — the circularity rule), the engine's **real recall + R0 render** (a recommend
+event per user), and a utility model over the slate whose R0-BLIND components (the description's
+bge-m3 cosine + a per-(user, asset) latent) give the adapter headroom over imitating R0. Batch
+acceptance (NegBin mean 7.4, cap 24), position bonus on early letters, none/skip mechanisms.
+Ground truth (the utility ranking + the accepted batch) rides a manifest; the journal rides the
+sim db as **synthetic sessions** — never the real gate, the dev/holdout split, or the promotion
+count. The calibration gate: the sim's stats must line up with the real ones (batch mean 7.2 vs
+real 7.4; none 11.5%; max 20) — *lines up, or fix the simulator, do NOT train*.
+
+```sh
+# prep: a COPY of the engine db (APFS clone is instant)
+cp -c $(ENGINE)/data/assets.db /tmp/ae_sim/t.db
+
+make sim                 # the virtual user (USERS=200, --wipe-journal)
+make v1                  # export → temporal split → train (the kernel's trainer, MPS)
+make curve NS=20,50,100,200   # the learning-curve n-sweep (train+serve+eval per point)
+make recovery SOURCE=server   # recovery/calibration vs the known ground truth
+```
+
+The pipeline: `simulate_users.py` → `run_v1.py` (the engine's own export — `--include-synthetic`,
+the startlux envelope with `targets` + the render identity — then the kernel's `finetune_lora.py`,
+bench copy with the MPS device line: the same-kernel render + letter-softmax CE the server serves
+with) → `eval_recovery.py` (recovery: top-1/NDCG@5/pairwise against the known utility ranking;
+calibration: ECE/Brier against the soft target; none-ROC) → `learning_curve.py` (moment-bootstrap
+CIs per n). The R0 control arm on the sim reads top-1 **7.5%** / NDCG@5 **0.30** / pairwise
+**52.6%** — the headroom the adapter must beat; if it doesn't, the readout/pipeline has a bug
+(the review's stop condition). The transfer test — the sim-trained adapter backtested `--paired`
+on the REAL moments — is report-only either way ("better on the sim" is never written as "better
+on the real"). Boundaries: sim moments never enter the 200-gate, dev/holdout, or promotion;
+`--include-synthetic` is the sim's own read of its own journal.
+
+**The arms (200 sim moments, 1199 acceptances, `results/l5/`):**
+
+| arm | top-1 recovery | NDCG@5 | pairwise | ECE | none-AUC |
+|---|---:|---:|---:|---:|---:|
+| R0 (stored, the control arm) | 7.5% | 0.299 | 52.6% | — | — |
+| v0 zero-shot (the base model, MLX server) | 8.5% | 0.262 | 51.9% | 0.027 | 0.568 |
+| v1 LoRA n=100 (trained on the sim, 2 epochs) | **10.5%** | **0.333** | **53.7%** | **0.006** | 0.593 |
+
+**The holdout slice** (moments ≥ 100 — never in the n=100 run's train/dev; `--eval-from 100`):
+
+| arm | top-1 recovery | NDCG@5 | pairwise | ECE | none-AUC |
+|---|---:|---:|---:|---:|---:|
+| R0 | 9.0% | 0.271 | 52.5% | — | — |
+| v0 zero-shot | 8.0% | 0.274 | 53.2% | 0.027 | 0.515 |
+| v1 LoRA n=100 | 8.0% | **0.312** | 52.9% | **0.007** | **0.694** |
+
+The base model reads ≈ R0 on the sim's utility — expected: the utility is built from features R0
+reads directly, and the sim's R0-blind components (desc cosine, latent) are exactly the headroom
+the ADAPTER has to learn. The v0 column is the pre-training check the stop condition names: the
+readout works (probabilities are honest — ECE 0.027, none-AUC 0.57), so a LoRA column that fails
+to beat these numbers is a pipeline bug, not a model limit.
+
+**What the LoRA column says.** On the all-200 view it beats every arm on every metric — but 100 of
+those moments were in its training prefix. The honest holdout: **NDCG@5 +15%** over R0/v0 (0.312
+vs 0.271/0.274), **calibration 4× better** (ECE 0.007 vs 0.027), **none-gate +0.18 AUC** (0.694 vs
+0.515) — the adapter learned the sim's utility structure, R0-blind components included; top-1 and
+pairwise sit inside R0's noise band (±5 pp at 100 moments). The stop condition is cleared: LoRA
+beats v0 on the sim's ground truth, so the readout/pipeline is sound.
+
+**The transfer test (P4, ran):** the adapter serves on its own port, the REAL 14 moments backtest
+paired against it — **1W / 1L / 0T** (`results/recommend/transfer_v1_sim_n100.json`). Report-only
+by design: 13 of the 14 real moments offer no taken asset in the top-25 (the coverage problem
+showing through), so the paired test has almost no power — the reading is "no catastrophic sim→real
+ranking regression," not "no gain." Promotion needs the real journal's own paired A/B.
+
+**Reproducing the transfer test:**
+
+```sh
+cp -c $(ENGINE)/data/assets.db /tmp/ae_p4/t.db        # paired WRITES — a copy
+<venv>/bin/python -m startlux_decision.server \
+    --model <runs>/v1_n100/adapter/merged --port 8092
+AE_REC_SERVER=http://localhost:8092 python tools/backtest_recommend.py \
+    --db /tmp/ae_p4/t.db --paired --out results/recommend/transfer_v1_sim.json
+```
+
 ---
 
 > **CI**: `docs/github-actions-ci.yml` is a ready GitHub Actions workflow (compile every tool +

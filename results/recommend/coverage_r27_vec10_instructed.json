@@ -1,0 +1,129 @@
+{
+ "schema_ver": 2,
+ "engine_rev": "e0d59c1-dirty",
+ "engine": "/Users/dino/Documents/Tools/asset-engine",
+ "db": "/Users/dino/Documents/Tools/asset-engine/data/assets.db",
+ "generated_at": "2027-01-01T20:08:16Z",
+ "probe": {
+  "source": "real",
+  "moments": 14,
+  "acceptances": 110,
+  "covered": 12,
+  "gate": true,
+  "coverage_pct": 10.9,
+  "coverage_recall_pct": 10.9,
+  "coverage_slate_pct": null,
+  "slate_moments": 0,
+  "accepted_at_k": 28.6,
+  "none_vs_taken": 10,
+  "repeat_assets": 11,
+  "flags": {
+   "expand": true,
+   "any_": true,
+   "vec_k": 10
+  },
+  "cap": 25,
+  "per_moment": [
+   {
+    "key": "ext-1-上篇 14 格资料板：序章至巴黎教师之城",
+    "session_id": 1,
+    "purpose": "上篇 14 格资料板：序章至巴黎教师之城",
+    "taken": 11,
+    "covered": 0
+   },
+   {
+    "key": "ext-1-下篇 11 格资料板：博洛尼亚至尾声",
+    "session_id": 1,
+    "purpose": "下篇 11 格资料板：博洛尼亚至尾声",
+    "taken": 6,
+    "covered": 1
+   },
+   {
+    "key": "ext-2-章首题卡：公会印章/修会弥撒/教皇诏书/巴尔杜斯",
+    "session_id": 2,
+    "purpose": "章首题卡：公会印章/修会弥撒/教皇诏书/巴尔杜斯/阿奎那/绝罚版画/时祷书",
+    "taken": 7,
+    "covered": 2
+   },
+   {
+    "key": "ext-4-小红书 6 集封面与片尾动画：按集主题取材",
+    "session_id": 4,
+    "purpose": "小红书 6 集封面与片尾动画：按集主题取材",
+    "taken": 16,
+    "covered": 0
+   },
+   {
+    "key": "ext-5-strudel-playground 素材（模板",
+    "session_id": 5,
+    "purpose": "strudel-playground 素材（模板+构建脚本+@strudel/web bundle）",
+    "taken": 6,
+    "covered": 5
+   },
+   {
+    "key": "ext-5-ch01 谱例原图 00001-00018（Da",
+    "session_id": 5,
+    "purpose": "ch01 谱例原图 00001-00018（Davie《音乐结构与设计》中文版 zh/fig）",
+    "taken": 18,
+    "covered": 0
+   },
+   {
+    "key": "ext-6-rhythm 教学页谱例图（16 张卡片）",
+    "session_id": 6,
+    "purpose": "rhythm 教学页谱例图（16 张卡片）",
+    "taken": 16,
+    "covered": 4
+   },
+   {
+    "key": "ext-8-谱例 9a–9d 原图（Davie《音乐结构与设",
+    "session_id": 8,
+    "purpose": "谱例 9a–9d 原图（Davie《音乐结构与设计》第 2 章）",
+    "taken": 4,
+    "covered": 0
+   },
+   {
+    "key": "ext-9-原书图 00023（小步舞曲与三声中部图式）与 ",
+    "session_id": 9,
+    "purpose": "原书图 00023（小步舞曲与三声中部图式）与 00024（例外）",
+    "taken": 2,
+    "covered": 0
+   },
+   {
+    "key": "ext-10-谱例 10a–c（C. P. E. Bach 主",
+    "session_id": 10,
+    "purpose": "谱例 10a–c（C. P. E. Bach 主题、副题 i、副题 ii 原谱图）",
+    "taken": 3,
+    "covered": 0
+   },
+   {
+    "key": "ext-11-波与谐波动画：耳朵解剖图与声波/听阈图表",
+    "session_id": 11,
+    "purpose": "波与谐波动画：耳朵解剖图与声波/听阈图表",
+    "taken": 6,
+    "covered": 0
+   },
+   {
+    "key": "ext-11-波与谐波动画：Bach 配乐 MIDI 来源（现",
+    "session_id": 11,
+    "purpose": "波与谐波动画：Bach 配乐 MIDI 来源（现有 music bed 对应）",
+    "taken": 10,
+    "covered": 0
+   },
+   {
+    "key": "ext-11-波与谐波动画：logo.jpeg 吉祥物/封面视",
+    "session_id": 11,
+    "purpose": "波与谐波动画：logo.jpeg 吉祥物/封面视觉来源",
+    "taken": 1,
+    "covered": 0
+   },
+   {
+    "key": "ext-11-波与谐波动画：M01-M04 书页谱例图",
+    "session_id": 11,
+    "purpose": "波与谐波动画：M01-M04 书页谱例图",
+    "taken": 4,
+    "covered": 0
+   }
+  ]
+ },
+ "paired": null,
+ "ms": 19960.7
+}

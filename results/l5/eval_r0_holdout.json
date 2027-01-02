@@ -1,0 +1,14 @@
+{
+ "label": "r0_holdout",
+ "source": "stored",
+ "moments": 100,
+ "top1_recovery": 9.0,
+ "ndcg5": 0.271,
+ "pairwise_accuracy": 52.5,
+ "pairs": 9162,
+ "ece": 0.2194,
+ "brier": 0.1765,
+ "none_auc": null,
+ "ms": 4.3,
+ "per_moment": null
+}

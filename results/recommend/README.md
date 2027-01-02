@@ -64,3 +64,14 @@ copy. The baseline was regenerated 2027-01-01 against the prod journal:
 14 moments, 110 acceptances, coverage 4.5%, accepted@k 14.3%,
 none-vs-taken 12, repeat 11 (the verification session excluded; slate
 coverage `null` until prod holds resolved recommend moments).
+
+## The R27 coverage arms (2027-01-02)
+
+`coverage_r27_vec{10,25}.json` — the reproducible root-relative index
+(schema v7, text_ver 2), BARE queries, the same 14 test-excluded
+moments: **4.5% → 16.4% (k=10) → 21.8% (k=25)** (`gate: true`).
+`coverage_r27_vec{10,25}_instructed.json` — the A/B arm with the bge-m3
+retrieval instruction on the query side: 10.9% / 11.8%. The instruction
+is tuned for passage retrieval and these docs are short path+tags+desc
+lines, so the lever (`AE_VEC_QUERY_PREFIX`) defaults EMPTY — the
+instructed arm is recorded, not the default.

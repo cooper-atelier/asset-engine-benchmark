@@ -233,6 +233,81 @@ paired 胜率只在召回给出过答案的地方有意义：15 个 moment 里�
 覆盖率、real/synthetic 标签、provenance），逐 moment 明细 + provenance 在
 `results/recommend/backtest.json`。
 
+### L5 · sim→LoRA（虚拟用户 —— v1 的训练数据，ground truth 已知）
+
+梯子的 v1 级要训练约 200 个已决议 moment —— 日志要攒 8–10 周。模拟器把这段等待变成可测量的：
+N 个**虚拟用户**，任务侧的 purpose（绝不从资产字段派生 —— 循环性规则），引擎的**真实召回 +
+R0 渲染**（每个用户一条 recommend 事件），以及 slate 上的效用模型 —— 其中 R0 看不见的分量
+（描述的 bge-m3 余弦 + 每（用户, 资产）的隐变量）给 adapter 留出超过「模仿 R0」的头部空间。
+批量接受（NegBin 均值 7.4、上限 24）、靠前字母的位置加成、none/skip 机制。Ground truth
+（效用排序 + 接受批次）进 manifest，日志进 sim 库，标成 **synthetic session** —— 永不进真实
+闸门、dev/holdout 或晋升计数。校准闸门：sim 的统计必须和真实对上（batch 均值 7.2 对真实
+7.4；none 11.5%；max 20）—— *对不上就先修模拟器，不要训练*。
+
+```sh
+# 准备：引擎库的一份副本（APFS clone 是瞬时的）
+cp -c $(ENGINE)/data/assets.db /tmp/ae_sim/t.db
+
+make sim                 # 虚拟用户（USERS=200，--wipe-journal）
+make v1                  # export → 时间切分 → 训练（内核自带 trainer，MPS）
+make curve NS=20,50,100,200   # 学习曲线 n 扫描（每个点 train+serve+eval）
+make recovery SOURCE=server   # 对照已知 ground truth 的恢复/校准
+```
+
+流水线：`simulate_users.py` → `run_v1.py`（引擎自己的 export —— `--include-synthetic`，
+startlux 信封带 `targets` + 渲染身份 —— 然后内核的 `finetune_lora.py`，bench 副本 + MPS
+设备行：与 server 服务时完全相同的内核渲染 + 字母 softmax 交叉熵）→ `eval_recovery.py`
+（恢复：top-1/NDCG@5/成对准确率，对照已知效用排序；校准：对软目标语义的 ECE/Brier；
+none-ROC）→ `learning_curve.py`（每个 n 的 moment-bootstrap 置信区间）。R0 对照臂在 sim 上
+读出 top-1 **7.5%** / NDCG@5 **0.30** / 成对 **52.6%** —— adapter 必须赢过的头部空间；赢不
+过就说明 readout/流水线有 bug（评审的停止条件）。迁移测试 —— sim 训出的 adapter 在**真实**
+moment 上 `--paired` 回测 —— 无论结果如何只报不晋升（「在 sim 上更好」永远不写成「在真实上
+更好」）。边界：sim moment 永不进 200 闸门、dev/holdout 或晋升；`--include-synthetic` 是
+sim 读自己日志的专用口子。
+
+**各臂（200 个 sim moment，1199 次接受，`results/l5/`）：**
+
+| 臂 | top-1 恢复 | NDCG@5 | 成对 | ECE | none-AUC |
+|---|---:|---:|---:|---:|---:|
+| R0（stored，对照臂） | 7.5% | 0.299 | 52.6% | — | — |
+| v0 zero-shot（基座模型，MLX server） | 8.5% | 0.262 | 51.9% | 0.027 | 0.568 |
+| v1 LoRA n=100（在 sim 上训练，2 epochs） | **10.5%** | **0.333** | **53.7%** | **0.006** | 0.593 |
+
+**Holdout 切片**（moment ≥ 100 —— 不在 n=100 那次的 train/dev 里；`--eval-from 100`）：
+
+| 臂 | top-1 恢复 | NDCG@5 | 成对 | ECE | none-AUC |
+|---|---:|---:|---:|---:|---:|
+| R0 | 9.0% | 0.271 | 52.5% | — | — |
+| v0 zero-shot | 8.0% | 0.274 | 53.2% | 0.027 | 0.515 |
+| v1 LoRA n=100 | 8.0% | **0.312** | 52.9% | **0.007** | **0.694** |
+
+基座模型在 sim 的效用下读出 ≈ R0 —— 符合预期：效用正是用 R0 直接读得到的特征搭的，而 sim 的
+R0-blind 分量（描述余弦、隐变量）恰恰是 **adapter** 要学的头部空间。v0 这一列就是停止条件点
+名的训练前检查：readout 是工作的（概率诚实 —— ECE 0.027、none-AUC 0.57），所以 LoRA 那一列
+若赢不过这些数字，就是流水线的 bug，不是模型的上限。
+
+**LoRA 这一列说了什么。** 全 200 的视角里它每个指标都赢 —— 但其中 100 个 moment 就在它的训练
+前缀里。诚实的 holdout：**NDCG@5 比 R0/v0 高 15%**（0.312 对 0.271/0.274）、**校准好 4 倍**
+（ECE 0.007 对 0.027）、**none 闸门 +0.18 AUC**（0.694 对 0.515）—— adapter 学到了 sim 的效用
+结构，连 R0-blind 分量一起；top-1 与成对落在 R0 的噪声带内（100 个 moment 下 ±5 pp）。停止
+条件解除：LoRA 在 sim 的 ground truth 上赢了 v0，readout/流水线是健全的。
+
+**迁移测试（P4，已跑）：** adapter 自己占一个端口，**真实** 14 个 moment 对着它 paired 回测 ——
+**1W / 1L / 0T**（`results/recommend/transfer_v1_sim_n100.json`）。按设计只报不晋升：14 个真实
+moment 里有 13 个的 top-25 里根本没有被取资产（覆盖率问题透过梯子显形），paired 检验几乎没有
+功效 —— 读法是「没有灾难性的 sim→real 排序退化」，不是「没有增益」。晋升要靠真实日志自己的
+paired A/B。
+
+**复现迁移测试：**
+
+```sh
+cp -c $(ENGINE)/data/assets.db /tmp/ae_p4/t.db        # paired 会写 —— 用副本
+<venv>/bin/python -m startlux_decision.server \
+    --model <runs>/v1_n100/adapter/merged --port 8092
+AE_REC_SERVER=http://localhost:8092 python tools/backtest_recommend.py \
+    --db /tmp/ae_p4/t.db --paired --out results/recommend/transfer_v1_sim.json
+```
+
 ---
 
 > **CI**：`docs/github-actions-ci.yml` 是现成的 GitHub Actions 工作流（编译全部工具 + 离线 smoke 测试）。

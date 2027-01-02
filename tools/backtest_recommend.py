@@ -84,14 +84,18 @@ def engine_rev(engine: str, override: str | None = None) -> str | None:
         return None
 
 
-def moments(conn, limit: int | None = None) -> list[dict]:
+def moments(conn, limit: int | None = None,
+            include_synthetic: bool = False) -> list[dict]:
     """The journal's decision moments — the ENGINE's single rule
     (journal_moments): a session with recommend events yields one moment
     per recommend event (key = the event, slate = the stored candidates);
     an extract-only session yields stated purposes (inherited purposes
-    create no moment); test sessions are excluded (review Q3/R26-3)."""
+    create no moment); test AND synthetic sessions are excluded (the
+    engine's journal_moments rule — review Q3/R26-3 + the R27 sim
+    contract: the virtual user never enters the gate)."""
     from asset_engine import recommend as rec
-    return rec.journal_moments(conn, limit=limit)["moments"]
+    return rec.journal_moments(conn, limit=limit,
+                               include_synthetic=include_synthetic)["moments"]
 
 
 def repeat_assets(conn) -> int:
@@ -147,6 +151,9 @@ def probe(conn, ms: list[dict], flags: dict, cap: int,
     n = len(ms)
     out = {"source": "real", "moments": n, "acceptances": taken_all,
            "covered": covered,
+           # the REAL purposes are the gate (R27-6): the synthetic set
+           # rides probe.synthetic with gate:False, never this number
+           "gate": True,
            "coverage_pct": round(100.0 * covered / taken_all, 1)
            if taken_all else None,
            "coverage_recall_pct": round(100.0 * covered / taken_all, 1)
@@ -287,6 +294,10 @@ def main() -> int:
     ap.add_argument("--db", help="journal db (default: <engine>/data/"
                     "assets.db; paired mode wants a COPY)")
     ap.add_argument("--cap", type=int, default=25)
+    ap.add_argument("--include-synthetic", action="store_true",
+                    help="the SIM's own backtest: count the simulator's "
+                    "synthetic moments (the real gate always excludes "
+                    "them)")
     ap.add_argument("--flags", default="expand,any",
                     help="comma list of recall flags (expand,any,exact,"
                          "substring)")
@@ -336,7 +347,8 @@ def main() -> int:
                     synth.append(json.loads(line))
 
     t0 = time.monotonic()
-    ms = moments(conn, args.limit)
+    ms = moments(conn, args.limit,
+                 include_synthetic=args.include_synthetic)
     # schema_ver 2 (review Q8): moment_key + dual coverage (recall vs
     # slate) + real/synthetic labels + readout/experiment provenance —
     # fields that change what the numbers MEAN
@@ -358,9 +370,14 @@ def main() -> int:
         print(json.dumps(res, ensure_ascii=False))
         return 0
     p = res["probe"]
-    slate = (f"  slate {p['coverage_slate_pct']}% over {p['slate_moments']} "
-             f"recommend moment(s)"
-             if p["coverage_slate_pct"] is not None else "  slate -")
+    if p["coverage_slate_pct"] is not None:
+        slate = (f"  slate {p['coverage_slate_pct']}% over "
+                 f"{p['slate_moments']} recommend moment(s)")
+    else:
+        # n/a is a fact, not a failure: most moments predate the
+        # recommend event, so no frozen candidate list exists to score
+        slate = (f"  slate n/a (0/{p['moments']} moments have a "
+                 f"frozen candidate list)")
     print(f"probe   {p['covered']}/{p['acceptances']} acceptances in the "
           f"top-{p['cap']} recall ({p['coverage_pct']}%) over {p['moments']} "
           f"moments — accepted@k {p['accepted_at_k']}%, none-vs-taken "

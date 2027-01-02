@@ -5,9 +5,14 @@ ENGINE ?= /tmp/asset-engine
 DS ?= datasets/miracl-zh-mini
 QF ?= queries_kw
 BTDB ?= $(ENGINE)/data/assets.db
+SIMDB ?= /tmp/ae_sim/t.db
+USERS ?= 200
+V1RUNS ?= /tmp/ae_sim/runs
+N ?= 100
+NS ?= 20,50,100,200
 
 .PHONY: help l0 l1-patch l1-miss l2-queries l2-bench bench l3-fetch l3-slots l3-apply \
-        eval-l1 eval-l3 backtest-recommend baseline verify repair manifest smoke
+        eval-l1 eval-l3 backtest-recommend sim v1 curve recovery baseline verify repair manifest smoke
 
 help:
 	@grep -E '^[a-z0-9-]+:.*?##' $(MAKEFILE_LIST) | sed 's/:.*##/\t/'
@@ -49,6 +54,22 @@ eval-l3:       ## L3 task/metric metrics (needs a DB from l3-apply)
 
 backtest-recommend:  ## ladder journal metrics (BTDB; --no-paired is read-only, paired wants a COPY)
 	$(PY) tools/backtest_recommend.py --db $(BTDB) --paired --out results/recommend/backtest.json
+
+sim:          ## the virtual user (SIMDB = a COPY of the engine db; --wipe-journal)
+	$(PY) tools/simulate_users.py --db $(SIMDB) --users $(USERS) \
+	  --wipe-journal --engine $(ENGINE) --out $(SIMDB).manifest.json
+
+v1:           ## sim→LoRA: export → temporal split → train (the kernel's trainer, MPS)
+	$(PY) tools/run_v1.py --db $(SIMDB) --runs $(V1RUNS) --n $(N) --engine $(ENGINE)
+
+curve:        ## the learning-curve n-sweep (train + serve + eval per point)
+	$(PY) tools/learning_curve.py --db $(SIMDB) --manifest $(SIMDB).manifest.json \
+	  --ns $(NS) --runs $(V1RUNS)/curve --engine $(ENGINE)
+
+recovery:     ## recovery/calibration vs the sim's known ground truth (SOURCE=stored|server|one-shot)
+	SOURCE=$${SOURCE:-stored} $(PY) tools/eval_recovery.py --db $(SIMDB) \
+	  --manifest $(SIMDB).manifest.json --source $$SOURCE --engine $(ENGINE) \
+	  --per-moment --out $(V1RUNS)/eval_$$SOURCE.json
 
 baseline:      ## reference baseline (SQLite FTS5 bigram BM25) on beir-scifact
 	$(PY) tools/eval_retrieval.py --corpus datasets/beir-scifact/corpus.tsv \
