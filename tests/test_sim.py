@@ -85,6 +85,31 @@ def test_size_bucket():
     assert sim._size_bucket(None, None) == ""
 
 
+def test_latent_is_per_subject_asset():
+    """R28: the latent draw is STABLE per (subject, asset) — the design
+    text's own words; the per-moment re-draw re-rolled the same pair
+    every time it resurfaced. Deterministic per (seed, subject, asset)."""
+    v = sim._latent(3, 42, 7)
+    assert v == sim._latent(3, 42, 7), "stable"
+    assert 0.0 <= v <= 1.0
+    keys = {(sim._latent(s, a, 7), a) for s in range(3) for a in (41, 42, 43)}
+    assert len({v for v, _ in keys}) == len(keys), "distinct pairs, distinct draws"
+
+
+def test_holdout_subject_split():
+    """R28: the last N subjects are the frozen eval set — the spread
+    formula's boundary: ~1/N of the pool per subject, holdout when
+    idx >= n_subjects - holdout_n."""
+    n = len(sim.SUBJECTS)
+    holdout_n = 2
+    idxs = [(i * 7 + i // 5 + i // 30) % n for i in range(2000)]
+    ho = [i for i, j in enumerate(idxs) if j >= n - holdout_n]
+    assert 0 < len(ho) < 500, "the holdout is a minority of the pool"
+    assert {idxs[i] for i in ho} == {n - 2, n - 1}
+    # every subject appears (the spread is onto)
+    assert set(idxs) == set(range(n))
+
+
 def test_utility_r0_blind_components():
     """desc_cos and latent — the components R0 cannot see — actually
     move U (the headroom the adapter trains on)."""

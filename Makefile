@@ -7,6 +7,9 @@ QF ?= queries_kw
 BTDB ?= $(ENGINE)/data/assets.db
 SIMDB ?= /tmp/ae_sim/t.db
 USERS ?= 200
+HOLDOUT ?= 2            # the last N subjects are the frozen eval set (R28)
+MAXTOK ?= 4096          # padded tokens per micro-batch (1.9x cheaper per token than 16384)
+ACCUM ?= 1              # micro-batches per optimizer step (the step count is a knob)
 V1RUNS ?= /tmp/ae_sim/runs
 N ?= 100
 NS ?= 20,50,100,200
@@ -57,14 +60,19 @@ backtest-recommend:  ## ladder journal metrics (BTDB; --no-paired is read-only, 
 
 sim:          ## the virtual user (SIMDB = a COPY of the engine db; --wipe-journal)
 	$(PY) tools/simulate_users.py --db $(SIMDB) --users $(USERS) \
-	  --wipe-journal --engine $(ENGINE) --out $(SIMDB).manifest.json
+	  --holdout-subjects $(HOLDOUT) --wipe-journal --engine $(ENGINE) \
+	  --out $(SIMDB).manifest.json
 
-v1:           ## sim→LoRA: export → temporal split → train (the kernel's trainer, MPS)
-	$(PY) tools/run_v1.py --db $(SIMDB) --runs $(V1RUNS) --n $(N) --engine $(ENGINE)
+v1:           ## sim→LoRA: export → split → train (the kernel's trainer, MPS;
+              ##   --manifest keeps the holdout moments out of train/dev)
+	$(PY) tools/run_v1.py --db $(SIMDB) --runs $(V1RUNS) --n $(N) \
+	  --manifest $(SIMDB).manifest.json --max-tokens $(MAXTOK) \
+	  --accum $(ACCUM) --engine $(ENGINE)
 
-curve:        ## the learning-curve n-sweep (train + serve + eval per point)
+curve:        ## the learning-curve n-sweep (frozen holdout + paired CIs per point)
 	$(PY) tools/learning_curve.py --db $(SIMDB) --manifest $(SIMDB).manifest.json \
-	  --ns $(NS) --runs $(V1RUNS)/curve --engine $(ENGINE)
+	  --ns $(NS) --runs $(V1RUNS)/curve --max-tokens $(MAXTOK) \
+	  --engine $(ENGINE)
 
 recovery:     ## recovery/calibration vs the sim's known ground truth (SOURCE=stored|server|one-shot)
 	SOURCE=$${SOURCE:-stored} $(PY) tools/eval_recovery.py --db $(SIMDB) \

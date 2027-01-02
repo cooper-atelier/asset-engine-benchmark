@@ -241,62 +241,75 @@ R0 渲染**（每个用户一条 recommend 事件），以及 slate 上的效用
 （描述的 bge-m3 余弦 + 每（用户, 资产）的隐变量）给 adapter 留出超过「模仿 R0」的头部空间。
 批量接受（NegBin 均值 7.4、上限 24）、靠前字母的位置加成、none/skip 机制。Ground truth
 （效用排序 + 接受批次）进 manifest，日志进 sim 库，标成 **synthetic session** —— 永不进真实
-闸门、dev/holdout 或晋升计数。校准闸门：sim 的统计必须和真实对上（batch 均值 7.2 对真实
-7.4；none 11.5%；max 20）—— *对不上就先修模拟器，不要训练*。
+闸门、dev/holdout 或晋升计数。**Subject 级 holdout**（round-28 的修复）：十个 subject 里最后
+两个是冻结的评估集 —— 2000 个 moment 里的 403 个，与训练集**零**共享 purpose。校准闸门：sim
+的统计必须和真实对上 —— batched **@ full slate** 7.46 对真实 7.4（薄 slate 会截断批次 ——
+min(want, n) —— 所以总体 6.5 是伪影）—— *对不上就先修模拟器，不要训练*。
 
 ```sh
 # 准备：引擎库的一份副本（APFS clone 是瞬时的）
-cp -c $(ENGINE)/data/assets.db /tmp/ae_sim/t.db
+cp -c $(ENGINE)/data/assets.db /tmp/ae_sim3k/t.db
 
-make sim                 # 虚拟用户（USERS=200，--wipe-journal）
-make v1                  # export → 时间切分 → 训练（内核自带 trainer，MPS）
-make curve NS=20,50,100,200   # 学习曲线 n 扫描（每个点 train+serve+eval）
-make recovery SOURCE=server   # 对照已知 ground truth 的恢复/校准
+make sim  SIMDB=/tmp/ae_sim3k/t.db USERS=2000 HOLDOUT=2   # 虚拟用户（冻结 holdout）
+make v1   SIMDB=/tmp/ae_sim3k/t.db N=200                  # export → 切分 → 训练
+make curve SIMDB=/tmp/ae_sim3k/t.db NS=20,50,100,200      # n 扫描（冻结 holdout，配对 CI）
+make recovery SOURCE=server SIMDB=/tmp/ae_sim3k/t.db      # 恢复/校准
 ```
 
-流水线：`simulate_users.py` → `run_v1.py`（引擎自己的 export —— `--include-synthetic`，
-startlux 信封带 `targets` + 渲染身份 —— 然后内核的 `finetune_lora.py`，bench 副本 + MPS
-设备行：与 server 服务时完全相同的内核渲染 + 字母 softmax 交叉熵）→ `eval_recovery.py`
-（恢复：top-1/NDCG@5/成对准确率，对照已知效用排序；校准：对软目标语义的 ECE/Brier；
-none-ROC）→ `learning_curve.py`（每个 n 的 moment-bootstrap 置信区间）。R0 对照臂在 sim 上
-读出 top-1 **7.5%** / NDCG@5 **0.30** / 成对 **52.6%** —— adapter 必须赢过的头部空间；赢不
-过就说明 readout/流水线有 bug（评审的停止条件）。迁移测试 —— sim 训出的 adapter 在**真实**
-moment 上 `--paired` 回测 —— 无论结果如何只报不晋升（「在 sim 上更好」永远不写成「在真实上
-更好」）。边界：sim moment 永不进 200 闸门、dev/holdout 或晋升；`--include-synthetic` 是
-sim 读自己日志的专用口子。
+流水线：`simulate_users.py` → `run_v1.py`（引擎自己的 export —— `--include-synthetic` +
+**`--manifest`**，holdout moment 永不进 train/dev —— 然后内核的 `finetune_lora.py`，bench
+副本 + MPS 设备行：与 server 服务时完全相同的内核渲染 + 字母 softmax 交叉熵）→
+`eval_recovery.py`（恢复：top-1/NDCG@5/成对，对照已知 ground truth；校准：对软目标语义的
+ECE/Brier；none/skip/abstain 三个 AUC；每个指标带 **moment 重采样 95% CI**；
+`--eval-holdout`）→ `learning_curve.py`（每个点和 R0 臂共享**冻结 holdout** + 每点对 R0 的
+**配对** bootstrap + `--accum`）。迁移测试 —— sim 训出的 adapter 在**真实** moment 上
+`--paired` 回测 —— 无论结果如何只报不晋升（「在 sim 上更好」永远不写成「在真实上更好」）。
+边界：sim moment 永不进 200 闸门、dev/holdout 或晋升；`--include-synthetic` 是 sim 读自己
+日志的专用口子。
 
-**各臂（200 个 sim moment，1199 次接受，`results/l5/`）：**
+**Round-28 评审**（sim→LoRA 的 critical review；7.5/10 —— 工程 9.0 / 方法 6.5 / 结果可信度
+6.0）用本轮自己的产物重算了全部声明，时间 holdout 的「NDCG +15% — cleared」没有存活：
+100 个 holdout purpose 里 42 个与训练集逐字相同（100/100 subject、30/30 cell 都见过 ——
+最近邻内插），**配对**的 LoRA−R0 NDCG@5 差 +0.041、CI [−0.011, +0.094]（P(diff>0) 0.37；
+none-AUC [0.557, 0.821] 是唯一过 0.5 的信号；80% 功效需要 ~335 个 holdout moment），sim
+SNR ≈0.21，desc_cos 在 **90% 的候选上是死的**（全局 top-300 对词法 slate —— 9.7% 非零），
+n=20 在 reference 内核上只训了 **2 个 optimizer step**（~17 分钟/microbatch ——
+flash-linear-attention 的 ops 要 import triton，而 triton **没有 macOS wheel**，包装器
+默默回退）。三个结构性修复都落了地：subject holdout、desc_cos 对 served slate 算
+（155/155 非零）、训练路径的旋钮（`--accum`、`--max-tokens 4096` —— 每 token 便宜 1.9×）。
+
+**Round-27 各臂**（200-moment sim —— 被 round-28 评审取代，作为评审对象保留，
+`results/l5/`）：
 
 | 臂 | top-1 恢复 | NDCG@5 | 成对 | ECE | none-AUC |
 |---|---:|---:|---:|---:|---:|
 | R0（stored，对照臂） | 7.5% | 0.299 | 52.6% | — | — |
 | v0 zero-shot（基座模型，MLX server） | 8.5% | 0.262 | 51.9% | 0.027 | 0.568 |
-| v1 LoRA n=100（在 sim 上训练，2 epochs） | **10.5%** | **0.333** | **53.7%** | **0.006** | 0.593 |
+| v1 LoRA n=100（在 sim 上训练，2 epochs） | 10.5% | 0.333 | 53.7% | 0.006 | 0.593 |
 
-**Holdout 切片**（moment ≥ 100 —— 不在 n=100 那次的 train/dev 里；`--eval-from 100`）：
+Holdout 切片（moment ≥ 100）：R0 9.0/0.271/52.5；v0 8.0/0.274/53.2/0.027/0.515；LoRA 8.0/
+0.312/52.9/0.007/0.694。评审的配对重算：NDCG@5 +0.041、CI [−0.011, +0.094] —— 「cleared」
+只是个点估计。
+
+**Round-28 冻结 holdout**（403 个 moment，subject 8-9 从未训练；v0 已跑完，曲线在跑）：
 
 | 臂 | top-1 恢复 | NDCG@5 | 成对 | ECE | none-AUC |
 |---|---:|---:|---:|---:|---:|
-| R0 | 9.0% | 0.271 | 52.5% | — | — |
-| v0 zero-shot | 8.0% | 0.274 | 53.2% | 0.027 | 0.515 |
-| v1 LoRA n=100 | 8.0% | **0.312** | 52.9% | **0.007** | **0.694** |
+| v0 zero-shot | 9.9% [7.2, 12.9] | 0.342 [0.314, 0.371] | 51.4% [49.9, 53.4] | 0.031 | 0.616 |
+| R0（曲线的对照臂） | 在跑 | 在跑 | 在跑 | — | — |
+| v1 LoRA n=20…200 | 在跑 —— 每点配对 CI | | | | |
 
-基座模型在 sim 的效用下读出 ≈ R0 —— 符合预期：效用正是用 R0 直接读得到的特征搭的，而 sim 的
-R0-blind 分量（描述余弦、隐变量）恰恰是 **adapter** 要学的头部空间。v0 这一列就是停止条件点
-名的训练前检查：readout 是工作的（概率诚实 —— ECE 0.027、none-AUC 0.57），所以 LoRA 那一列
-若赢不过这些数字，就是流水线的 bug，不是模型的上限。
-
-**LoRA 这一列说了什么。** 全 200 的视角里它每个指标都赢 —— 但其中 100 个 moment 就在它的训练
-前缀里。诚实的 holdout：**NDCG@5 比 R0/v0 高 15%**（0.312 对 0.271/0.274）、**校准好 4 倍**
-（ECE 0.007 对 0.027）、**none 闸门 +0.18 AUC**（0.694 对 0.515）—— adapter 学到了 sim 的效用
-结构，连 R0-blind 分量一起；top-1 与成对落在 R0 的噪声带内（100 个 moment 下 ±5 pp）。停止
-条件解除：LoRA 在 sim 的 ground truth 上赢了 v0，readout/流水线是健全的。
+skip-AUC 0.654 / abstain 0.637（none 与 skip 分开报 —— 真实日志没有任何弃权记录；none 率
+是设计值）。基座模型在 sim 的效用下读出 ≈ R0 —— 符合预期：效用正是用 R0 直接读得到的特征
+搭的，而 R0-blind 分量（served slate 上的描述余弦、每-(subject, asset) 隐变量）恰恰是
+**adapter** 要学的头部空间。曲线对 R0 的配对 CI 才是新的声明，不管它们说什么。
 
 **迁移测试（P4，已跑）：** adapter 自己占一个端口，**真实** 14 个 moment 对着它 paired 回测 ——
-**1W / 1L / 0T**（`results/recommend/transfer_v1_sim_n100.json`）。按设计只报不晋升：14 个真实
-moment 里有 13 个的 top-25 里根本没有被取资产（覆盖率问题透过梯子显形），paired 检验几乎没有
-功效 —— 读法是「没有灾难性的 sim→real 排序退化」，不是「没有增益」。晋升要靠真实日志自己的
-paired A/B。
+**1W / 1L / 0T**（`results/recommend/transfer_v1_sim_n100.json`）。按设计只报不晋升，而且几乎
+无信息量：14 个真实 moment 里有 13 个的 top-25 里根本没有被取资产（`slate_moments: 0` ——
+覆盖率问题透过梯子显形），迁移库还是 round-27 之前拷的（`engine_rev: e0d59c1-dirty`）——
+paired 检验是掷硬币，「没有灾难性的 sim→real 排序退化」是一种读法，不是结论。晋升要靠真实
+日志自己的 paired A/B。
 
 **复现迁移测试：**
 

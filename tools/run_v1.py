@@ -5,6 +5,12 @@ the kernel's own trainer (the bench copy with the MPS device line) →
 a merged model directory ready to serve. One command, no hand-edited
 jsonl between the steps.
 
+R28: `--manifest` excludes the sim's frozen holdout moments (the
+--holdout-subjects' event_ids) from train/dev — the holdout set is
+the eval set, never training data; `--accum` makes the optimizer step
+count a knob (the default 4 left n=20 with 2 steps — the review's
+"the curve point never trained").
+
     python tools/run_v1.py --db /tmp/ae_sim/t.db --runs /tmp/ae_sim/runs/v1_n100 --n 100
 
 The trainer renders every question exactly as the SERVER renders it
@@ -45,6 +51,13 @@ def main(argv=None) -> int:
     ap.add_argument("--n", type=int, default=0,
                     help="temporal prefix of the pool (0 = all)")
     ap.add_argument("--dev-frac", type=float, default=0.15)
+    ap.add_argument("--manifest", default=None,
+                    help="the sim manifest — its holdout moments' "
+                         "event_ids are excluded from train/dev (R28's "
+                         "frozen eval set)")
+    ap.add_argument("--accum", type=int, default=1,
+                    help="micro-batches per optimizer step (R28: the "
+                         "step count is a knob, not an accident)")
     ap.add_argument("--epochs", type=float, default=2)
     ap.add_argument("--rank", type=int, default=16)
     ap.add_argument("--alpha", type=int, default=32)
@@ -83,6 +96,17 @@ def main(argv=None) -> int:
     print(f"export   {rep['events']} events "
           f"({rep['accepted']} accepted)  {time.monotonic() - t0:.1f}s")
 
+    # R28: the frozen holdout set never enters train/dev — the manifest
+    # marks which moments are the eval set (subject-held-out subjects)
+    if a.manifest:
+        man = json.load(open(a.manifest, encoding="utf-8"))
+        ho = {m["event_id"] for m in man["moments"] if m.get("holdout")}
+        n0 = len(lines)
+        lines = [r for r in lines
+                 if (r.get("meta") or {}).get("event_id") not in ho]
+        print(f"holdout  {n0 - len(lines)} holdout moments excluded "
+              f"(train pool {len(lines)})")
+
     # 2. temporal split — dev is the RECENT tail (the promotion rule:
     # a temporal holdout, never a random slice)
     lines.sort(key=lambda r: r["meta"]["created_at"])
@@ -110,7 +134,8 @@ def main(argv=None) -> int:
            "--model", a.model_dir, "--train", tp, "--dev", dp,
            "--out", out, "--epochs", str(a.epochs), "--rank", str(a.rank),
            "--alpha", str(a.alpha), "--lr", str(a.lr), "--seed",
-           str(a.seed), "--max-tokens", str(a.max_tokens)]
+           str(a.seed), "--max-tokens", str(a.max_tokens),
+           "--accum", str(a.accum)]
     print(f"train    {a.venv} -> {out}  (epochs {a.epochs}, rank "
           f"{a.rank})", flush=True)
     t1 = time.monotonic()

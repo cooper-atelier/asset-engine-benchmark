@@ -17,9 +17,14 @@ server on the merged adapter → eval_recovery --source server
 control arm (no server). Results ride curve/results.json — one row per
 n, the curve is the table.
 
-The eval moments are the TAIL (the points train on the prefix and the
-eval reads the whole manifest, so the tail moments are the held-out
-ones for n < total; `--eval-from` can pin the split explicitly).
+The eval moments are the FROZEN HOLDOUT SET (R28: the manifest's
+--holdout-subjects moments, shared by every point and by the R0
+control arm — the temporal tail was neither frozen nor leaked-checked;
+`--eval-all` restores the old whole-manifest behavior). Every point
+ships the PAIRED bootstrap against the R0 arm (moment-paired 95% CI
++ P(diff>0) — the review's test: a point estimate without it is not
+an effect). `--accum` rides through to the trainer (the optimizer
+step count is a knob, not an accident of micro-batch packing).
 """
 
 from __future__ import annotations
@@ -49,6 +54,38 @@ def _bootstrap_ci(per: list, key: str, reps: int = 1000, seed: int = 7):
     return means[int(0.025 * reps)], means[int(0.975 * reps)]
 
 
+def _paired(per_a: list, per_b: list, metric: str, reps: int = 4000,
+            seed: int = 7):
+    """Moment-PAIRED bootstrap of mean(B - A) over the shared moments
+    (R28: the review's test — per_moment rows on both arms, resampled
+    by moment index). metric: top1 | ndcg5 | pairwise."""
+    ra = {p["i"]: p for p in per_a}
+
+    def val(p):
+        if metric == "top1":
+            return 100.0 * p["top1"]
+        if metric == "ndcg5":
+            return p["ndcg5"]
+        return (100.0 * p["pair_ok"] / p["pair_all"]) if p["pair_all"] \
+            else None
+
+    vals = []
+    for p in per_b:
+        q = ra.get(p["i"])
+        vb, va = val(p), (val(q) if q else None)
+        if vb is not None and va is not None:
+            vals.append(vb - va)
+    if not vals:
+        return None, None, None
+    rng = random.Random(seed)
+    n = len(vals)
+    means = sorted(
+        sum(vals[rng.randrange(n)] for _ in range(n)) / n
+        for _ in range(reps))
+    p_gt0 = sum(1 for v in vals if v > 0) / n
+    return means[int(0.025 * reps)], means[int(0.975 * reps)], p_gt0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--engine",
@@ -68,6 +105,13 @@ def main(argv=None) -> int:
     ap.add_argument("--port", type=int, default=8097)
     ap.add_argument("--no-stored", action="store_true",
                     help="skip the R0 control arm")
+    ap.add_argument("--accum", type=int, default=1,
+                    help="micro-batches per optimizer step (the step "
+                         "count is a knob — R28: n=20 at accum 4 ran "
+                         "2 steps)")
+    ap.add_argument("--eval-all", action="store_true",
+                    help="evaluate the WHOLE manifest (the old "
+                         "behavior) instead of the frozen holdout set")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
 
@@ -76,7 +120,12 @@ def main(argv=None) -> int:
     runs = os.path.abspath(os.path.expanduser(a.runs))
     os.makedirs(runs, exist_ok=True)
     ns = [int(x) for x in a.ns.split(",") if x.strip()]
-    total = len(json.load(open(a.manifest, encoding="utf-8"))["moments"])
+    manifest = json.load(open(a.manifest, encoding="utf-8"))
+    total = len(manifest["moments"])
+    # R28: the frozen holdout set — every point and the R0 control arm
+    # evaluate the SAME subject-held-out moments
+    has_holdout = any(m.get("holdout") for m in manifest["moments"])
+    eval_holdout = has_holdout and not a.eval_all
     rows = []
 
     venv = a.venv or os.path.expanduser(
@@ -102,17 +151,23 @@ def main(argv=None) -> int:
                 time.sleep(2)
         return False
 
-    # the R0 control arm — no server, stored scores
+    # the R0 control arm — no server, stored scores, the SAME frozen
+    # holdout set as every point (the pairing needs it)
+    r0_per = None
     if not a.no_stored:
         out = os.path.join(runs, "eval_r0.json")
-        rc = subprocess.run(
-            [sys.executable, os.path.join(bench, "tools",
-                                          "eval_recovery.py"),
-             "--engine", engine, "--db", a.db, "--manifest", a.manifest,
-             "--source", "stored", "--label", "r0", "--per-moment",
-             "--out", out])
+        cmd = [sys.executable, os.path.join(bench, "tools",
+                                            "eval_recovery.py"),
+               "--engine", engine, "--db", a.db, "--manifest", a.manifest,
+               "--source", "stored", "--label", "r0", "--per-moment",
+               "--out", out]
+        if eval_holdout:
+            cmd.append("--eval-holdout")
+        rc = subprocess.run(cmd)
         if rc.returncode == 0:
-            rows.append(json.load(open(out)))
+            r0_row = json.load(open(out))
+            r0_per = r0_row.get("per_moment")
+            rows.append(r0_row)
 
     for n in ns:
         if n > total:
@@ -129,7 +184,9 @@ def main(argv=None) -> int:
                    "--n", str(n), "--epochs", str(a.epochs),
                    "--seed", str(a.seed), "--max-tokens", str(a.max_tokens),
                    "--model-dir", model_dir, "--venv", venv,
-                   "--kernel", kernel]
+                   "--kernel", kernel, "--accum", str(a.accum)]
+            if os.path.exists(a.manifest):
+                cmd += ["--manifest", a.manifest]
             print(f"\n=== n={n}: train ===", flush=True)
             t0 = time.monotonic()
             with open(train_log, "w") as lf:
@@ -157,16 +214,21 @@ def main(argv=None) -> int:
             rows.append({"n": n, "error": "server did not start"})
             continue
         try:
-            rc = subprocess.run(
-                [sys.executable, os.path.join(bench, "tools",
-                                              "eval_recovery.py"),
-                 "--engine", engine, "--db", a.db, "--manifest",
-                 a.manifest, "--source", "server", "--label", f"lora_n{n}",
-                 # the holdout pin: moments >= n were never in this
-                 # point's train/dev prefix
-                 "--eval-from", str(n), "--per-moment", "--out", out],
-                env={**os.environ,
-                     "AE_REC_SERVER": f"http://localhost:{a.port}"})
+            cmd = [sys.executable, os.path.join(bench, "tools",
+                                                "eval_recovery.py"),
+                   "--engine", engine, "--db", a.db, "--manifest",
+                   a.manifest, "--source", "server", "--label", f"lora_n{n}",
+                   "--per-moment", "--out", out]
+            if eval_holdout:
+                # the FROZEN holdout set — never in any point's train/dev
+                cmd.append("--eval-holdout")
+            else:
+                # the old pin: moments >= n were never in this point's
+                # train/dev prefix
+                cmd += ["--eval-from", str(n)]
+            rc = subprocess.run(cmd, env={**os.environ,
+                                          "AE_REC_SERVER":
+                                              f"http://localhost:{a.port}"})
         finally:
             srv.kill()
             srv.wait()
@@ -176,23 +238,42 @@ def main(argv=None) -> int:
             lo, hi = _bootstrap_ci(per, "top1")
             res["top1_ci95"] = [round(lo, 3), round(hi, 3)] if lo is not None \
                 else None
+            # the PAIRED test against the R0 arm (R28: the review's
+            # bootstrap — a point estimate without it is not an effect)
+            if r0_per:
+                paired = {}
+                for metric in ("top1", "ndcg5", "pairwise"):
+                    plo, phi, pg = _paired(r0_per, per, metric)
+                    paired[metric] = (
+                        {"diff_mean": None, "ci95": None,
+                         "p_diff_gt0": None} if plo is None else
+                        {"ci95": [round(plo, 4), round(phi, 4)],
+                         "p_diff_gt0": round(pg, 3)})
+                res["paired_vs_r0"] = paired
             rows.append(res)
         else:
             rows.append({"n": n, "error": "eval failed"})
 
-    # the curve table
+    # the curve table (the eval column is the frozen holdout set when
+    # the manifest has one — every row shares it)
     print(f"\n{'n':>5}  {'top1%':>7}  {'CI95':>14}  {'ndcg5':>7}  "
-          f"{'pair%':>6}  {'ece':>6}  {'none_auc':>8}")
+          f"{'pair%':>6}  {'ece':>6}  {'none_auc':>8}  "
+          f"{'paired ndcg CI':>18}  {'P(d>0)':>7}")
     for r in rows:
         if r.get("error"):
             print(f"{r.get('n', '?'):>5}  {r['error']}")
             continue
         ci = r.get("top1_ci95")
         cis = f"[{ci[0]},{ci[1]}]" if ci else "-"
+        pv = (r.get("paired_vs_r0") or {}).get("ndcg5") or {}
+        pci = pv.get("ci95")
+        pcis = f"[{pci[0]},{pci[1]}]" if pci else "-"
         print(f"{r['n'] if 'n' in r else r['label']:>5}  "
               f"{r.get('top1_recovery'):>7}  {cis:>14}  "
               f"{r.get('ndcg5'):>7}  {r.get('pairwise_accuracy'):>6}  "
-              f"{r.get('ece'):>6}  {r.get('none_auc'):>8}")
+              f"{r.get('ece'):>6}  {r.get('none_auc'):>8}  "
+              f"{pcis:>18}  "
+              f"{pv.get('p_diff_gt0', '-'):>7}")
     op = a.out or os.path.join(runs, "results.json")
     with open(op, "w", encoding="utf-8") as f:
         json.dump(rows, f, ensure_ascii=False, indent=1)

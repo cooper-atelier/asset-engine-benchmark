@@ -263,65 +263,81 @@ bge-m3 cosine + a per-(user, asset) latent) give the adapter headroom over imita
 acceptance (NegBin mean 7.4, cap 24), position bonus on early letters, none/skip mechanisms.
 Ground truth (the utility ranking + the accepted batch) rides a manifest; the journal rides the
 sim db as **synthetic sessions** — never the real gate, the dev/holdout split, or the promotion
-count. The calibration gate: the sim's stats must line up with the real ones (batch mean 7.2 vs
-real 7.4; none 11.5%; max 20) — *lines up, or fix the simulator, do NOT train*.
+count. **Subject-level holdout** (the round-28 fix): the last two of ten subjects are the frozen
+eval set — 403 of 2000 moments, ZERO purposes shared with train. The calibration gate: the sim's
+stats must line up with the real ones — batched **@ full slate** 7.46 vs real 7.4 (thin slates
+truncate the batch — min(want, n) — so the overall 6.5 is an artifact) — *lines up, or fix the
+simulator, do NOT train*.
 
 ```sh
 # prep: a COPY of the engine db (APFS clone is instant)
-cp -c $(ENGINE)/data/assets.db /tmp/ae_sim/t.db
+cp -c $(ENGINE)/data/assets.db /tmp/ae_sim3k/t.db
 
-make sim                 # the virtual user (USERS=200, --wipe-journal)
-make v1                  # export → temporal split → train (the kernel's trainer, MPS)
-make curve NS=20,50,100,200   # the learning-curve n-sweep (train+serve+eval per point)
-make recovery SOURCE=server   # recovery/calibration vs the known ground truth
+make sim  SIMDB=/tmp/ae_sim3k/t.db USERS=2000 HOLDOUT=2   # the virtual user (frozen holdout)
+make v1   SIMDB=/tmp/ae_sim3k/t.db N=200                  # export → split → train
+make curve SIMDB=/tmp/ae_sim3k/t.db NS=20,50,100,200      # the n-sweep (frozen holdout, paired CIs)
+make recovery SOURCE=server SIMDB=/tmp/ae_sim3k/t.db      # recovery/calibration
 ```
 
-The pipeline: `simulate_users.py` → `run_v1.py` (the engine's own export — `--include-synthetic`,
-the startlux envelope with `targets` + the render identity — then the kernel's `finetune_lora.py`,
-bench copy with the MPS device line: the same-kernel render + letter-softmax CE the server serves
-with) → `eval_recovery.py` (recovery: top-1/NDCG@5/pairwise against the known utility ranking;
-calibration: ECE/Brier against the soft target; none-ROC) → `learning_curve.py` (moment-bootstrap
-CIs per n). The R0 control arm on the sim reads top-1 **7.5%** / NDCG@5 **0.30** / pairwise
-**52.6%** — the headroom the adapter must beat; if it doesn't, the readout/pipeline has a bug
-(the review's stop condition). The transfer test — the sim-trained adapter backtested `--paired`
-on the REAL moments — is report-only either way ("better on the sim" is never written as "better
-on the real"). Boundaries: sim moments never enter the 200-gate, dev/holdout, or promotion;
+The pipeline: `simulate_users.py` → `run_v1.py` (the engine's own export — `--include-synthetic`
++ **`--manifest`**, the holdout moments never enter train/dev — then the kernel's
+`finetune_lora.py`, bench copy with the MPS device line: the same-kernel render + letter-softmax
+CE the server serves with) → `eval_recovery.py` (recovery: top-1/NDCG@5/pairwise against the
+known ground truth; calibration: ECE/Brier against the soft target; the none/skip/abstain AUCs;
+**moment-resampled 95% CIs** on every metric; `--eval-holdout`) → `learning_curve.py` (the
+**frozen holdout** shared by every point and the R0 arm + the **paired** bootstrap vs R0 per
+point + `--accum`). The transfer test — the sim-trained adapter backtested `--paired` on the
+REAL moments — is report-only either way ("better on the sim" is never written as "better on the
+real"). Boundaries: sim moments never enter the 200-gate, dev/holdout, or promotion;
 `--include-synthetic` is the sim's own read of its own journal.
 
-**The arms (200 sim moments, 1199 acceptances, `results/l5/`):**
+**The round-28 review** (the sim→LoRA critical review; 7.5/10 — engineering 9.0 / method 6.5 /
+result credibility 6.0) recomputed the round's own claims and the temporal holdout's "NDCG +15%
+— cleared" did not survive: 42/100 holdout purposes verbatim in train (100/100 subjects and
+30/30 cells seen — nearest-neighbour interpolation), the PAIRED LoRA−R0 NDCG@5 difference +0.041
+with CI [−0.011, +0.094] (P(diff>0) 0.37; none-AUC [0.557, 0.821] the only signal past 0.5;
+~335 holdout moments needed for 80% power), sim SNR ≈0.21, desc_cos **dead on 90% of candidates**
+(the global top-300 against a lexical slate — 9.7% non-zero), and n=20 trained **2 optimizer
+steps** on the reference kernels (~17 min/microbatch — flash-linear-attention's ops import
+triton, which has **no macOS wheel**, so the wrapper fell back silently). The three structural
+fixes landed: subject holdout, desc_cos over the served slate (155/155 non-zero), and the
+training path's knobs (`--accum`, `--max-tokens 4096` — 1.9× cheaper per token).
+
+**The round-27 arms** (the 200-moment sim — superseded by the round-28 review; kept as its
+subject, `results/l5/`):
 
 | arm | top-1 recovery | NDCG@5 | pairwise | ECE | none-AUC |
 |---|---:|---:|---:|---:|---:|
 | R0 (stored, the control arm) | 7.5% | 0.299 | 52.6% | — | — |
 | v0 zero-shot (the base model, MLX server) | 8.5% | 0.262 | 51.9% | 0.027 | 0.568 |
-| v1 LoRA n=100 (trained on the sim, 2 epochs) | **10.5%** | **0.333** | **53.7%** | **0.006** | 0.593 |
+| v1 LoRA n=100 (trained on the sim, 2 epochs) | 10.5% | 0.333 | 53.7% | 0.006 | 0.593 |
 
-**The holdout slice** (moments ≥ 100 — never in the n=100 run's train/dev; `--eval-from 100`):
+Holdout slice (moments ≥ 100): R0 9.0/0.271/52.5; v0 8.0/0.274/53.2/0.027/0.515; LoRA 8.0/
+0.312/52.9/0.007/0.694. The review's paired recomputation: NDCG@5 +0.041, CI [−0.011, +0.094] —
+"cleared" was a point estimate.
+
+**The round-28 frozen holdout** (403 moments, subjects 8-9 never trained on; v0 done, the curve
+in flight):
 
 | arm | top-1 recovery | NDCG@5 | pairwise | ECE | none-AUC |
 |---|---:|---:|---:|---:|---:|
-| R0 | 9.0% | 0.271 | 52.5% | — | — |
-| v0 zero-shot | 8.0% | 0.274 | 53.2% | 0.027 | 0.515 |
-| v1 LoRA n=100 | 8.0% | **0.312** | 52.9% | **0.007** | **0.694** |
+| v0 zero-shot | 9.9% [7.2, 12.9] | 0.342 [0.314, 0.371] | 51.4% [49.9, 53.4] | 0.031 | 0.616 |
+| R0 (the curve's arm) | in flight | in flight | in flight | — | — |
+| v1 LoRA n=20…200 | in flight — paired CIs per point | | | | |
 
-The base model reads ≈ R0 on the sim's utility — expected: the utility is built from features R0
-reads directly, and the sim's R0-blind components (desc cosine, latent) are exactly the headroom
-the ADAPTER has to learn. The v0 column is the pre-training check the stop condition names: the
-readout works (probabilities are honest — ECE 0.027, none-AUC 0.57), so a LoRA column that fails
-to beat these numbers is a pipeline bug, not a model limit.
-
-**What the LoRA column says.** On the all-200 view it beats every arm on every metric — but 100 of
-those moments were in its training prefix. The honest holdout: **NDCG@5 +15%** over R0/v0 (0.312
-vs 0.271/0.274), **calibration 4× better** (ECE 0.007 vs 0.027), **none-gate +0.18 AUC** (0.694 vs
-0.515) — the adapter learned the sim's utility structure, R0-blind components included; top-1 and
-pairwise sit inside R0's noise band (±5 pp at 100 moments). The stop condition is cleared: LoRA
-beats v0 on the sim's ground truth, so the readout/pipeline is sound.
+skip-AUC 0.654 / abstain 0.637 (none and skip reported separately — the real journal has no
+abstain records; the none rate is a design value). The base model reads ≈ R0 on the sim's utility
+— expected: the utility is built from features R0 reads directly, and the R0-blind components
+(desc cosine over the served slate, the per-(subject, asset) latent) are exactly the headroom the
+ADAPTER has to learn. The curve's paired CIs vs R0 are the new claims, whatever they say.
 
 **The transfer test (P4, ran):** the adapter serves on its own port, the REAL 14 moments backtest
 paired against it — **1W / 1L / 0T** (`results/recommend/transfer_v1_sim_n100.json`). Report-only
-by design: 13 of the 14 real moments offer no taken asset in the top-25 (the coverage problem
-showing through), so the paired test has almost no power — the reading is "no catastrophic sim→real
-ranking regression," not "no gain." Promotion needs the real journal's own paired A/B.
+by design AND near-uninformative: 13 of the 14 real moments offer no taken asset in the top-25
+(`slate_moments: 0` — the coverage problem showing through), and the transfer db was copied
+pre-round-27 (`engine_rev: e0d59c1-dirty`) — the paired test is a coin flip, and "no catastrophic
+sim→real ranking regression" is a reading, not a conclusion. Promotion needs the real journal's
+own paired A/B.
 
 **Reproducing the transfer test:**
 

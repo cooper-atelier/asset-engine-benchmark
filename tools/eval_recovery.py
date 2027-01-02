@@ -7,13 +7,25 @@ distribution with known answers. Metrics per moment (the manifest's
 slate utilities + accepted batch vs the model's probabilities over the
 SAME stored render):
 
-- recovery: top-1 == argmax U; NDCG@5 (binary, accepted); pairwise
-  accuracy over (accepted, shown-not-taken) pairs;
+- recovery: top-1 == argmax U; NDCG@5 (BINARY accepted — the review's
+  doc fix: the relevance is the accepted indicator, not the utility
+  rank); pairwise accuracy over (accepted, shown-not-taken) pairs;
 - calibration: ECE / Brier against the SOFT target (1/|accepted| over
-  accepted letters — the training target's own semantics); none-ROC
-  (p_none vs the none draw);
+  accepted letters — the training target's own semantics, NOT decision
+  calibration); the abstain gate: none-AUC (positives = the sim's none
+  draw) and skip-AUC (positives = the skip draw) reported SEPARATELY
+  (R28: the pooled AUC mixed "looked, didn't take" with "didn't look";
+  the real journal has no abstain records to calibrate against — the
+  none rate is a design value);
 - the served order must equal the probability order (the pipeline
   invariant).
+
+R28's stats fixes: every metric ships a MOMENT-RESAMPLED 95% CI
+(the moment is the unit — slates and letters inside a moment are not
+independent; the review's paired bootstrap), per_moment ALWAYS ships
+(the holdout arms shipped null — nobody could pair them), and
+--eval-holdout evaluates the manifest's frozen holdout moments
+(--holdout-subjects' subjects) instead of the whole pool.
 
 Scoring sources: `stored` (the event's R0 vector — the control arm,
 no model call), `server` (AE_REC_SERVER — the resident path), or
@@ -32,6 +44,7 @@ import argparse
 import json
 import math
 import os
+import random
 import sys
 import time
 
@@ -80,6 +93,38 @@ def _brier(pairs: list) -> float:
     return (sum((p - t) ** 2 for p, t in pairs) / len(pairs)) if pairs else 0.0
 
 
+def _ci(vals: list, reps: int = 4000, seed: int = 42):
+    """Moment-resampled 95% CI of a per-moment value's mean (R28: the
+    review's bootstrap — the moment is the unit; slates and letters
+    inside a moment are not independent)."""
+    vals = [v for v in vals if v is not None]
+    if not vals:
+        return None, None
+    rng = random.Random(seed)
+    n = len(vals)
+    means = sorted(
+        sum(vals[rng.randrange(n)] for _ in range(n)) / n
+        for _ in range(reps))
+    return means[int(0.025 * reps)], means[int(0.975 * reps)]
+
+
+def _ci_auc(per: list, label_key: str, reps: int = 2000, seed: int = 42):
+    """Moment-resampled 95% CI of an AUC — the O(pos·neg) recompute per
+    rep is why this one runs 2000 reps, not 4000."""
+    pts = [(p["none_p"], p[label_key]) for p in per
+           if p.get("none_p") is not None]
+    if not pts:
+        return None, None
+    rng = random.Random(seed)
+    n = len(pts)
+    aus = []
+    for _ in range(reps):
+        sample = [pts[rng.randrange(n)] for _ in range(n)]
+        aus.append(_auc([s for s, _ in sample], [l for _, l in sample]))
+    aus.sort()
+    return aus[int(0.025 * reps)], aus[int(0.975 * reps)]
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--engine",
@@ -96,7 +141,12 @@ def main(argv=None) -> int:
                     help="the holdout pin: evaluate moments with i >= N "
                     "(the learning curve passes its n — a prefix of that "
                     "size was the training set)")
-    ap.add_argument("--per-moment", action="store_true")
+    ap.add_argument("--eval-holdout", action="store_true",
+                    help="evaluate the manifest's frozen holdout moments "
+                    "(--holdout-subjects' subjects — R28's subject-level "
+                    "holdout; preferred over --eval-from)")
+    ap.add_argument("--per-moment", action="store_true",
+                    help="progress to stderr (per_moment ALWAYS ships)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
 
@@ -108,6 +158,11 @@ def main(argv=None) -> int:
     conn = dbmod.init_db(a.db)
     manifest = json.load(open(a.manifest, encoding="utf-8"))
     moments = manifest["moments"]
+    if a.eval_holdout:
+        moments = [m for m in moments if m.get("holdout")]
+        if not moments:
+            print("no holdout moments in the manifest "
+                  "(regenerate with --holdout-subjects)", file=sys.stderr)
     if a.eval_from:
         moments = [m for m in moments if m["i"] >= a.eval_from]
     if a.limit:
@@ -128,8 +183,6 @@ def main(argv=None) -> int:
     per = []
     top1 = ndcgs = pair_ok = pair_all = 0
     cal_pairs: list = []
-    none_scores: list = []
-    none_labels: list = []
     order_bad = 0
     t0 = time.monotonic()
     for mi, m in enumerate(moments):
@@ -190,11 +243,14 @@ def main(argv=None) -> int:
                    if aid_by_letter.get(L)
                    and aid_by_letter.get(L) not in accepted]
         p_by_aid = {aid_by_letter.get(L): probs[L] for L in ranked}
+        mo_k = mo_a = 0
         for x in acc_ids:
             for y in non_ids:
-                pair_all += 1
+                mo_a += 1
                 if p_by_aid.get(x, 0) > p_by_aid.get(y, 0):
-                    pair_ok += 1
+                    mo_k += 1
+        pair_ok += mo_k
+        pair_all += mo_a
         # calibration: the soft target's own semantics
         for L, aid in aid_by_letter.items():
             p = probs.get(L)
@@ -202,19 +258,34 @@ def main(argv=None) -> int:
                 continue
             t = (1.0 / len(accepted)) if aid in accepted and accepted else 0.0
             cal_pairs.append((p, t))
-        # none gate
+        # none gate — the per-moment row carries p_none AND both labels
+        # (R28: none and skip are reported separately)
         np_ = probs.get("Z")
-        if np_ is not None:
-            none_scores.append(float(np_))
-            none_labels.append(1.0 if m.get("none") or m.get("skip") else 0.0)
         per.append({"i": m["i"], "uid": m["uid"], "n_accepted": len(accepted),
                     "top1": top_aid == true_top,
                     "ndcg5": round(_ndcg(rel, ideal), 4),
-                    "none_p": np_})
+                    "pair_ok": mo_k, "pair_all": mo_a,
+                    "none_p": float(np_) if np_ is not None else None,
+                    "none_label": 1.0 if m.get("none") else 0.0,
+                    "skip_label": 1.0 if m.get("skip") else 0.0})
         if a.per_moment and (mi + 1) % 25 == 0:
             print(f"  {mi + 1}/{len(moments)}", file=sys.stderr, flush=True)
 
     n = len(per)
+    none_pts = [(p["none_p"], p["none_label"]) for p in per
+                if p.get("none_p") is not None]
+    skip_pts = [(p["none_p"], p["skip_label"]) for p in per
+                if p.get("none_p") is not None]
+    t1_ci = _ci([100.0 * p["top1"] for p in per])
+    nd_ci = _ci([p["ndcg5"] for p in per])
+    pr_ci = _ci([100.0 * p["pair_ok"] / p["pair_all"] for p in per
+                 if p["pair_all"]])
+    nu_ci = _ci_auc(per, "none_label") if none_pts else (None, None)
+    # the pooled abstain label — the SECOND element of each (score,
+    # label) tuple (the first unpack pass took the SCORE and made every
+    # label truthy)
+    abstain_labels = [1.0 if (na or sa) else 0.0
+                      for (_, na), (_, sa) in zip(none_pts, skip_pts)]
     res = {
         "label": label, "source": a.source, "moments": n,
         "top1_recovery": round(100.0 * top1 / n, 1) if n else None,
@@ -224,10 +295,29 @@ def main(argv=None) -> int:
         "pairs": pair_all,
         "ece": round(_ece(cal_pairs), 4) if cal_pairs else None,
         "brier": round(_brier(cal_pairs), 4) if cal_pairs else None,
-        "none_auc": round(_auc(none_scores, none_labels), 4)
-        if none_scores else None,
+        "none_auc": round(_auc([s for s, _ in none_pts],
+                               [l for _, l in none_pts]), 4)
+        if none_pts else None,
+        "skip_auc": round(_auc([s for s, _ in skip_pts],
+                               [l for _, l in skip_pts]), 4)
+        if skip_pts else None,
+        "abstain_auc": round(_auc([s for s, _ in none_pts],
+                                  abstain_labels), 4)
+        if none_pts else None,
+        "none_pos": sum(1 for _, l in none_pts if l),
+        "skip_pos": sum(1 for _, l in skip_pts if l),
+        "ci95": {
+            "top1_pp": ([round(t1_ci[0], 1), round(t1_ci[1], 1)]
+                        if t1_ci[0] is not None else None),
+            "ndcg5": ([round(nd_ci[0], 4), round(nd_ci[1], 4)]
+                      if nd_ci[0] is not None else None),
+            "pairwise_pp": ([round(pr_ci[0], 1), round(pr_ci[1], 1)]
+                            if pr_ci[0] is not None else None),
+            "none_auc": ([round(nu_ci[0], 4), round(nu_ci[1], 4)]
+                         if nu_ci[0] is not None else None),
+        },
         "ms": round((time.monotonic() - t0) * 1000, 1),
-        "per_moment": per if a.per_moment else None,
+        "per_moment": per,
     }
     print(json.dumps(res, ensure_ascii=False, indent=1))
     if a.out:
