@@ -268,12 +268,16 @@ def main(argv=None) -> int:
         pv = (r.get("paired_vs_r0") or {}).get("ndcg5") or {}
         pci = pv.get("ci95")
         pcis = f"[{pci[0]},{pci[1]}]" if pci else "-"
+        # str() on the optional numerics — the R0 stored arm has no
+        # none probability (None), and the format crashed the table
+        # (the dump comes after it, so results.json never landed)
         print(f"{r['n'] if 'n' in r else r['label']:>5}  "
-              f"{r.get('top1_recovery'):>7}  {cis:>14}  "
-              f"{r.get('ndcg5'):>7}  {r.get('pairwise_accuracy'):>6}  "
-              f"{r.get('ece'):>6}  {r.get('none_auc'):>8}  "
+              f"{str(r.get('top1_recovery')):>7}  {cis:>14}  "
+              f"{str(r.get('ndcg5')):>7}  "
+              f"{str(r.get('pairwise_accuracy')):>6}  "
+              f"{str(r.get('ece')):>6}  {str(r.get('none_auc')):>8}  "
               f"{pcis:>18}  "
-              f"{pv.get('p_diff_gt0', '-'):>7}")
+              f"{str(pv.get('p_diff_gt0', '-')):>7}")
     op = a.out or os.path.join(runs, "results.json")
     with open(op, "w", encoding="utf-8") as f:
         json.dump(rows, f, ensure_ascii=False, indent=1)

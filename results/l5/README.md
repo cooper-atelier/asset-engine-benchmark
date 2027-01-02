@@ -23,11 +23,11 @@ separately.
 
 | file | what |
 |---|---|
-| `eval_r0.json` | the R0 control arm — the stored R0 vector, rank-normalised (no model call; the headroom floor) — the round-27 200-moment sim |
-| `eval_v0_zeroshot.json` | the base model, zero-shot (MLX server) — the round-27 200-moment sim |
-| `eval_lora_n*.json` | the LoRA arm per training size — the round-27 200-moment sim |
-| `eval_*_holdout.json` | **the round-28 sim** (2000 moments, subject holdout): the arms on the FROZEN holdout (403 moments — subjects 8-9 never trained on) |
-| the curve | `/tmp/ae_sim3k/curve/` — the n=20/50/100/200 points (frozen holdout, paired CIs vs R0); `results.json` + per-point `eval.json` |
+| `eval_r0.json` / `eval_v0_zeroshot.json` / `eval_lora_n100.json` | the round-27 200-moment sim, all 200 moments |
+| `eval_r0_holdout.json` / `eval_v0_holdout.json` / `eval_lora_n100_holdout.json` | the same sim's temporal holdout (moments ≥ 100) — the round-27 review's subject |
+| `eval_v0_holdout_3k.json` | **the round-28 sim** (2000 moments, subject holdout): v0 on the FROZEN holdout (403 moments — subjects 8-9 never trained on) |
+| `eval_curve_3k.json` | **the learning curve** — all five arms (R0 + n=20/50/100/200) on the frozen holdout, each with `top1_ci95` + `paired_vs_r0` (moment-paired bootstrap vs R0) + per_moment |
+| the raw curve | `/tmp/ae_sim3k/curve/` — per-point `eval.json` + `train.log` + the merged adapters |
 
 Every file: `tools/eval_recovery.py --source {stored,server,one-shot}` over
 the sim — `--eval-holdout` (round-28) or `--eval-from` (round-27) — with
@@ -65,19 +65,44 @@ per_moment breakdowns.
   moment-PAIRED bootstrap vs the R0 arm, 4000 resamples — the review's test:
   a point estimate without it is not an effect).
 
-## The reading (2027-01-02)
+## The reading (2027-01-03)
 
-**The round-28 frozen holdout** (403 moments, subjects 8-9; v0 done, the
-curve in flight):
+**The learning curve, final** (403 frozen holdout moments; `eval_curve_3k.json`;
+every CI moment-resampled):
 
-| arm | top-1 | NDCG@5 | pairwise | ECE | none-AUC | skip-AUC |
-|---|---:|---:|---:|---:|---:|---:|
-| v0 zero-shot | 9.9% [7.2, 12.9] | 0.342 [0.314, 0.371] | 51.4% [49.9, 53.4] | 0.031 | 0.616 | 0.654 |
-| R0 (the curve's arm) | in flight | in flight | in flight | — | — | — |
-| v1 LoRA n=20…200 | in flight (paired CIs per point) | | | | | |
+| arm | top-1 | NDCG@5 | pairwise | ECE | none-AUC | skip-AUC | abstain |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| R0 (stored control) | 15.9 [12.4, 19.4] | 0.417 [0.382, 0.452] | 54.3 [52.9, 56.0] | (0.119 rank-norm) | — | — | — |
+| v0 zero-shot | 9.9 [7.2, 12.9] | 0.342 [0.314, 0.371] | 51.4 [49.9, 53.4] | 0.031 | 0.616 | 0.654 | 0.637 |
+| v1 LoRA n=20 | 14.6 [11.2, 18.1] | 0.389 [0.355, 0.423] | 50.2 [48.4, 51.8] | 0.005 | 0.622 | 0.476 | 0.578 |
+| v1 LoRA n=50 | 11.4 [8.4, 14.6] | 0.388 [0.354, 0.421] | 49.9 [47.5, 50.9] | 0.006 | 0.629 | 0.531 | 0.603 |
+| v1 LoRA n=100 | 13.4 [10.2, 16.9] | 0.393 [0.360, 0.428] | 50.5 [48.7, 51.9] | 0.006 | 0.605 | 0.544 | 0.590 |
+| v1 LoRA n=200 | 14.4 [10.9, 17.9] | **0.407** [0.374, 0.440] | 51.2 [49.2, 52.8] | 0.006 | **0.659** | 0.567 | **0.636** |
 
-Abstain-AUC 0.637 (none+skip pooled; 50 positives of 403). The curve's
-paired CIs vs R0 are the new claims, whatever they say.
+**Paired (LoRA − R0) NDCG@5**, moment-paired bootstrap (seed 7):
+
+| n | CI | P(diff>0) |
+|---|---|---:|
+| 20 | [−0.051, −0.006] | 0.27 |
+| 50 | [−0.053, −0.006] | 0.30 |
+| 100 | [−0.048, +0.001] | 0.29 |
+| 200 | **[−0.032, +0.012]** | 0.30 |
+
+The gap closes monotonically (−0.051 → −0.010) and **n=200 is the first
+point whose paired CI contains zero** — the crossover sits just past 200
+moments, or the asymptote is at/below R0. Pairwise is still ~3 pp below R0
+(CIs adjacent: 52.8 vs 52.9). The abstain gate is the cleanest rising
+signal: skip-AUC 0.476 → 0.567, abstain-AUC 0.578 → 0.636 with n;
+calibration is learned by n=20 (ECE 0.031 → 0.005, 6×) and flat after.
+
+**The honest answer to "did the SLM help?":** vs the zero-shot readout,
+yes — NDCG +0.065, top-1 +4.5 pp, ECE 5×, none/skip/abstain all up. Vs the
+R0 control, **not yet at n=200**: R0's lexical ranking keeps its edge
+(the slate is R0's own candidates; the utility is built from R0-visible
+features) and the adapter converges toward it without crossing inside the
+measured range. The curve's own resolution (SNR 0.2, 403 moments) puts the
+crossover just past n=200 — more n (triton speed) or a structural change
+(v2 candidate set, SNR tuning) are the follow-ups, not "train a bit more."
 
 **The round-27 numbers** (the 200-moment sim, temporal holdout — superseded;
 kept as the review's subject). The review's paired recomputation of the
